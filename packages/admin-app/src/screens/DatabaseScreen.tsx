@@ -756,7 +756,7 @@ export const DatabaseScreen: React.FC = () => {
       ]);
       setNetworkSummary({
         source: routesRes.source ?? 'yara-core',
-        dataSource: routesRes.data_source ?? 'schedule_interpolated',
+        dataSource: routesRes.data_source ?? 'unavailable',
         totalRoutes: routesRes.total ?? routesRes.routes.length,
         totalStops: healthRes?.subsystems.chennai_gtfs.stops ?? null,
         activeVehicles: healthRes?.vehicle_count ?? null,

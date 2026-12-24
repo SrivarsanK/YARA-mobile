@@ -604,31 +604,40 @@ export const ScenarioScreen: React.FC = () => {
       engineStateRef.current.abortController = controller;
 
       try {
-        const results = await Promise.allSettled(
+        let succeeded = 0;
+        // Record every server-acknowledged fault immediately on fulfillment so Reset interruption
+        // never silently drops confirmed mutations from client history, while runId still fences advancement.
+        await Promise.allSettled(
           faults.map(f =>
             injectFault(targetId, f.req, undefined, undefined, {
               signal: controller.signal,
               timeoutMs: 8000,
+            }).then(responseData => {
+              succeeded += 1;
+              addInjectEntry({
+                vehicleId: targetId,
+                type: f.type,
+                payload: f.req,
+                response: responseData.vehicle,
+              });
+              return responseData;
             })
           )
         );
 
         if (!isRunActive(runId) || controller.signal.aborted) {
+          if (succeeded > 0) {
+            addLog(
+              `Stage ${stageNum}: Triple Fault Interrupted`,
+              `Reset interrupted batch after ${succeeded}/${faults.length} fault(s) were acknowledged by backend`,
+              'warning',
+              0,
+              'ABORT',
+              stageNum
+            );
+          }
           return false;
         }
-
-        let succeeded = 0;
-        results.forEach((res, idx) => {
-          if (res.status === 'fulfilled') {
-            succeeded += 1;
-            addInjectEntry({
-              vehicleId: targetId,
-              type: faults[idx].type,
-              payload: faults[idx].req,
-              response: res.value.vehicle,
-            });
-          }
-        });
 
         if (succeeded === faults.length) {
           addLog(

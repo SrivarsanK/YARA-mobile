@@ -8,6 +8,7 @@ const FORBIDDEN_PATTERNS = [
   { regex: /172\.16\.8\.126/, label: 'Hardcoded private LAN IP 172.16.8.126' },
   { regex: /localhost:800[12]/, label: 'Legacy split-channel localhost:8001/8002 URL' },
   { regex: /\/inject\/(delay|dropout|crowd)/, label: 'Deprecated /inject/* endpoint' },
+  { regex: /EXPO_PUBLIC_ADMIN_TOKEN/, label: 'Publicly bundled operator admin token (must not use EXPO_PUBLIC_*)' },
 ];
 
 const findings = [];

@@ -38,6 +38,12 @@ export function nearbyLocationKey(lat: number, lon: number): { latKey: string; l
 
 export type NearbyLookupStatus = 'idle' | 'loading' | 'success' | 'cached' | 'error';
 
+export interface NearbyLookupOutcome {
+  requestId: number;
+  locKey: string;
+  status: 'success' | 'cached' | 'error';
+}
+
 export interface UseNeonRoutesResult {
   routes: NeonRoute[];
   totalRoutes: number;
@@ -52,6 +58,7 @@ export interface UseNeonRoutesResult {
   nearbyStops: NearbyStopItem[];
   nearbyLoading: boolean;
   nearbyStatus: NearbyLookupStatus;
+  lastNearbyOutcome: NearbyLookupOutcome | null;
   stopsCache: Record<string, NeonStop[]>;
   fetchRoutes: (page?: number, limit?: number) => Promise<void>;
   fetchStopsForRoute: (routeId: string, direction?: number) => Promise<NeonStop[]>;
@@ -73,8 +80,10 @@ export function useNeonRoutes(): UseNeonRoutesResult {
   const [nearbyStops, setNearbyStops] = useState<NearbyStopItem[]>([]);
   const [nearbyLoading, setNearbyLoading] = useState(false);
   const [nearbyStatus, setNearbyStatus] = useState<NearbyLookupStatus>('idle');
+  const [lastNearbyOutcome, setLastNearbyOutcome] = useState<NearbyLookupOutcome | null>(null);
 
   const stopsCache = useRef<Record<string, NeonStop[]>>({});
+  const nearbyRequestSeqRef = useRef<number>(0);
 
   const fetchRoutes = useCallback(async (page: number = 1, limit: number = 50): Promise<void> => {
     setIsLoading(true);
@@ -181,20 +190,35 @@ export function useNeonRoutes(): UseNeonRoutesResult {
 
   const fetchNearbyStops = useCallback(
     async (lat: number, lon: number, limit: number = 5): Promise<NearbyStopItem[]> => {
+      const requestId = nearbyRequestSeqRef.current + 1;
+      nearbyRequestSeqRef.current = requestId;
+      const locKey = `${lat.toFixed(4)},${lon.toFixed(4)}`;
+
       setNearbyLoading(true);
       setNearbyStatus('loading');
       const { latKey, lonKey } = nearbyLocationKey(lat, lon);
       try {
         const stops = await apiGetNearbyStops(lat, lon, limit);
-        setNearbyStops(stops);
-        setNearbyStatus('success');
-        setError(null);
         const cachePayload: CachedNearbyEntry = { latKey, lonKey, limit, stops };
         void saveCachedValue(CACHE_KEYS.NEARBY_STOPS, cachePayload);
+        // Ignore superseded lookups so an older location cannot overwrite a newer location's state
+        if (nearbyRequestSeqRef.current !== requestId) {
+          return stops;
+        }
+        setNearbyStops(stops);
+        setNearbyStatus('success');
+        setLastNearbyOutcome({ requestId, locKey, status: 'success' });
+        setError(null);
         return stops;
       } catch (err) {
+        if (nearbyRequestSeqRef.current !== requestId) {
+          return [];
+        }
         setError(err instanceof Error ? err.message : 'Failed to fetch nearby stops');
         const cached = await loadCachedValue<CachedNearbyEntry>(CACHE_KEYS.NEARBY_STOPS);
+        if (nearbyRequestSeqRef.current !== requestId) {
+          return [];
+        }
         if (
           cached &&
           cached.value &&
@@ -205,13 +229,17 @@ export function useNeonRoutes(): UseNeonRoutesResult {
         ) {
           setNearbyStops(cached.value.stops);
           setNearbyStatus('cached');
+          setLastNearbyOutcome({ requestId, locKey, status: 'cached' });
           return cached.value.stops;
         }
         setNearbyStops([]);
         setNearbyStatus('error');
+        setLastNearbyOutcome({ requestId, locKey, status: 'error' });
         return [];
       } finally {
-        setNearbyLoading(false);
+        if (nearbyRequestSeqRef.current === requestId) {
+          setNearbyLoading(false);
+        }
       }
     },
     []
@@ -235,6 +263,7 @@ export function useNeonRoutes(): UseNeonRoutesResult {
     nearbyStops,
     nearbyLoading,
     nearbyStatus,
+    lastNearbyOutcome,
     stopsCache: stopsCache.current,
     fetchRoutes,
     fetchStopsForRoute,

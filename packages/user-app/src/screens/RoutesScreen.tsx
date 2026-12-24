@@ -174,13 +174,15 @@ export const RoutesScreen: React.FC = () => {
         </View>
       </View>
 
-      {isOfflineCached && routes.length > 0 && (
-        <View accessibilityRole="alert" style={styles.cachedNotice}>
-          <Text style={styles.cachedNoticeText}>
-            Showing cached routes ({error ?? 'backend unreachable'}). Pull down to refresh.
-          </Text>
-        </View>
-      )}
+      <View accessibilityLiveRegion="polite">
+        {isOfflineCached && routes.length > 0 && (
+          <View style={styles.cachedNotice}>
+            <Text style={styles.cachedNoticeText}>
+              Showing cached routes ({error ?? 'backend unreachable'}). Pull down to refresh.
+            </Text>
+          </View>
+        )}
+      </View>
 
       {/* Agency Filter Chips */}
       <View style={styles.filterSection}>

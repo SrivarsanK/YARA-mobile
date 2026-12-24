@@ -2,7 +2,7 @@
 // Unified REST client aligned 100% with crates/yara-core /api/v1/* and /health endpoints.
 // Enforces bounded request deadlines, AbortSignal cancellation, and typed error propagation.
 
-import { apiUrl, DEFAULT_ADMIN_TOKEN } from '../lib/constants';
+import { apiUrl } from '../lib/constants';
 import type {
   BlockSummary,
   BusArrival,
@@ -108,7 +108,7 @@ async function fetchJson<T>(
 }
 
 function adminHeaders(adminToken?: string): Record<string, string> {
-  const token = (adminToken ?? DEFAULT_ADMIN_TOKEN)?.trim();
+  const token = adminToken?.trim();
   if (token) {
     return { 'X-Admin-Token': token };
   }

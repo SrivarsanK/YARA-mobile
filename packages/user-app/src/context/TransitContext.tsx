@@ -8,6 +8,7 @@ import {
 export interface TransitContextValue {
   data: TransitSnapshot | null;
   isConnected: boolean;
+  isReconnecting: boolean;
   isDegraded: boolean;
   isConfigured: boolean;
   isOfflineCached: boolean;
@@ -31,6 +32,7 @@ export const TransitProvider: React.FC<TransitProviderProps> = ({ children }) =>
   const value: TransitContextValue = {
     data: stream.data,
     isConnected: stream.isConnected,
+    isReconnecting: stream.isReconnecting,
     isDegraded: stream.isDegraded,
     isConfigured: stream.isConfigured,
     isOfflineCached: stream.isOfflineCached,

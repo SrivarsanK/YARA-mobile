@@ -36,15 +36,14 @@ npm run user-app
 
 ## EAS Build Profiles
 
-Each app maintains its own `eas.json` beside its app manifest (`packages/user-app/eas.json` and `packages/admin-app/eas.json`). Enter the target app directory before running EAS:
+Each app maintains its own `eas.json` beside its app manifest (`packages/user-app/eas.json` and `packages/admin-app/eas.json`). Run each build from the repository root inside a subshell (or return to the repo root between builds):
 
 ```bash
-cd packages/user-app
-eas build --profile preview --platform android
+# Commuter app (runs in subshell from repo root)
+(cd packages/user-app && eas build --profile preview --platform android)
 
-# Or for the operator app:
-cd packages/admin-app
-eas build --profile preview --platform android
+# Operator app (independent subshell from repo root)
+(cd packages/admin-app && eas build --profile preview --platform android)
 ```
 
 - `development`: Development client pointing at local `yara-core` (`http://localhost:8080`).

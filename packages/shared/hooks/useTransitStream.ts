@@ -16,6 +16,7 @@ import { CACHE_KEYS, loadCachedValue, saveCachedValue } from '../lib/offlineCach
 export interface UseTransitStreamResult {
   data: TransitSnapshot | null;
   isConnected: boolean;
+  isReconnecting: boolean;
   isDegraded: boolean;
   isConfigured: boolean;
   isOfflineCached: boolean;
@@ -53,6 +54,7 @@ function getNativeEventSource(): NativeEventSourceCtor | null {
 export function useTransitStream(): UseTransitStreamResult {
   const [data, setData] = useState<TransitSnapshot | null>(null);
   const [isConnected, setIsConnected] = useState<boolean>(false);
+  const [isReconnecting, setIsReconnecting] = useState<boolean>(IS_API_CONFIGURED);
   const [isOfflineCached, setIsOfflineCached] = useState<boolean>(false);
   const [lastCachedAt, setLastCachedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(
@@ -107,10 +109,12 @@ export function useTransitStream(): UseTransitStreamResult {
 
     if (!IS_API_CONFIGURED || !API_BASE_URL) {
       setIsConnected(false);
+      setIsReconnecting(false);
       setError('Backend URL not configured (EXPO_PUBLIC_API_URL is unset).');
       return;
     }
 
+    setIsReconnecting(true);
     const streamUrl = `${API_BASE_URL}/api/v1/stream`;
 
     const handleSnapshot = (raw: string) => {
@@ -120,6 +124,7 @@ export function useTransitStream(): UseTransitStreamResult {
         hasDataRef.current = true;
         setData(parsed);
         setIsConnected(true);
+        setIsReconnecting(false);
         setIsOfflineCached(false);
         setError(null);
         reconnectAttemptsRef.current = 0;
@@ -136,6 +141,7 @@ export function useTransitStream(): UseTransitStreamResult {
       reconnectAttemptsRef.current = 0;
       setReconnectAttempts(0);
       setIsConnected(true);
+      setIsReconnecting(false);
       setError(null);
       // Do NOT clear isOfflineCached here: only a fresh validated snapshot promotes displayed data to live.
     };
@@ -155,9 +161,11 @@ export function useTransitStream(): UseTransitStreamResult {
       if (reconnectAttemptsRef.current < SSE_MAX_RECONNECT_ATTEMPTS) {
         reconnectAttemptsRef.current += 1;
         setReconnectAttempts(reconnectAttemptsRef.current);
+        setIsReconnecting(true);
         setError(`Reconnecting to yara-core (${reconnectAttemptsRef.current}/${SSE_MAX_RECONNECT_ATTEMPTS})...`);
         reconnectTimerRef.current = setTimeout(connectSSE, SSE_RECONNECT_DELAY_MS);
       } else {
+        setIsReconnecting(false);
         setError(errMsg);
       }
     };
@@ -234,6 +242,7 @@ export function useTransitStream(): UseTransitStreamResult {
   return {
     data,
     isConnected,
+    isReconnecting,
     isDegraded: !isConnected || isOfflineCached || Boolean(error),
     isConfigured: IS_API_CONFIGURED,
     isOfflineCached,

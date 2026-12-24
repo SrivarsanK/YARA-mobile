@@ -59,9 +59,12 @@ export const RoutesProvider: React.FC<RoutesProviderProps> = ({ children }) => {
   // Manage accumulated paginated routes
   const [accumulatedRoutes, setAccumulatedRoutes] = useState<NeonRoute[]>([]);
   const stopsCache = useRef<Record<string, NeonStop[]>>({});
-  // Only records a location AFTER a confirmed live nearby-stops lookup succeeds
+  // Only records a location AFTER a confirmed live nearby-stops lookup for that exact location succeeds
   const succeededLocationRef = useRef<string | null>(null);
   const inFlightLocationRef = useRef<string | null>(null);
+  // Preserves a single reconnect retry if SSE recovers while a nearby lookup is already in flight
+  const pendingReconnectRetryRef = useRef<{ locKey: string; lat: number; lon: number } | null>(null);
+  const prevConnectedRef = useRef<boolean>(isConnected);
 
   // Sync accumulated routes with neon.routes on page changes
   useEffect(() => {
@@ -76,25 +79,57 @@ export const RoutesProvider: React.FC<RoutesProviderProps> = ({ children }) => {
     }
   }, [neon.routes, neon.currentPage]);
 
-  // Commit succeededLocationRef only when the live nearby lookup succeeds
+  // Settle in-flight lookup by exact request outcome & locKey; consume at most one pending reconnect retry
   useEffect(() => {
-    if (neon.nearbyStatus === 'success' && inFlightLocationRef.current) {
-      succeededLocationRef.current = inFlightLocationRef.current;
-      inFlightLocationRef.current = null;
-    } else if (neon.nearbyStatus === 'error' || neon.nearbyStatus === 'cached') {
-      inFlightLocationRef.current = null;
-    }
-  }, [neon.nearbyStatus]);
+    const outcome = neon.lastNearbyOutcome;
+    if (!outcome) return;
 
-  // GPS auto-fetch nearby stops once coordinates arrive, and retry automatically on reconnect if prior lookup failed
-  useEffect(() => {
-    if (location.lat !== null && location.lon !== null) {
-      const locKey = `${location.lat.toFixed(4)},${location.lon.toFixed(4)}`;
-      if (succeededLocationRef.current !== locKey && inFlightLocationRef.current !== locKey) {
-        inFlightLocationRef.current = locKey;
-        void neon.fetchNearbyStops(location.lat, location.lon);
-      }
+    if (inFlightLocationRef.current === outcome.locKey) {
+      inFlightLocationRef.current = null;
     }
+
+    if (outcome.status === 'success') {
+      succeededLocationRef.current = outcome.locKey;
+      if (pendingReconnectRetryRef.current?.locKey === outcome.locKey) {
+        pendingReconnectRetryRef.current = null;
+      }
+      return;
+    }
+
+    // Lookup failed or returned cached fallback: if connectivity recovered mid-flight, consume one retry now
+    const pending = pendingReconnectRetryRef.current;
+    if (pending && pending.locKey === outcome.locKey && succeededLocationRef.current !== pending.locKey) {
+      pendingReconnectRetryRef.current = null;
+      inFlightLocationRef.current = pending.locKey;
+      void neon.fetchNearbyStops(pending.lat, pending.lon);
+    }
+  }, [neon.lastNearbyOutcome, neon.fetchNearbyStops]);
+
+  // GPS auto-fetch nearby stops once coordinates arrive, and schedule/execute a reconnect retry if needed
+  useEffect(() => {
+    const reconnectedNow = isConnected && !prevConnectedRef.current;
+    prevConnectedRef.current = isConnected;
+
+    if (location.lat === null || location.lon === null) {
+      return;
+    }
+
+    const locKey = `${location.lat.toFixed(4)},${location.lon.toFixed(4)}`;
+    if (succeededLocationRef.current === locKey) {
+      return;
+    }
+
+    if (inFlightLocationRef.current === locKey) {
+      if (reconnectedNow) {
+        pendingReconnectRetryRef.current = { locKey, lat: location.lat, lon: location.lon };
+      }
+      return;
+    }
+
+    // Location changed or connectivity recovered after prior failure -> start fresh lookup
+    pendingReconnectRetryRef.current = null;
+    inFlightLocationRef.current = locKey;
+    void neon.fetchNearbyStops(location.lat, location.lon);
   }, [location.lat, location.lon, isConnected, neon.fetchNearbyStops]);
 
   const fetchRoutes = useCallback(
