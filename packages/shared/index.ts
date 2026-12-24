@@ -1,9 +1,11 @@
 // @yara/shared barrel export
 
-// Types & Constants
+// Types, Constants & Offline Cache
 export * from './lib/types';
 export * from './lib/constants';
 export * from './lib/agencies';
+export * from './lib/offlineCache';
+export * from './lib/dataSource';
 
 // Hooks
 export * from './hooks/useTransitStream';
@@ -24,6 +26,8 @@ export * from './components/SearchInput';
 export * from './components/EmptyState';
 export * from './components/LoadingShimmer';
 export * from './components/EventLog';
+export * from './components/DataSourceBadge';
+export * from './components/ConnectivityBanner';
 
 // Services
 export * from './services/api';

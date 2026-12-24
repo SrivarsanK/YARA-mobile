@@ -1,0 +1,34 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "ship/**"]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Typecheck, Lint & Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install workspace dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck (shared + user-app + admin-app)
+        run: npm run typecheck
+
+      - name: Lint hygiene checks
+        run: npm run lint
+
+      - name: Unit and contract tests
+        run: npm test

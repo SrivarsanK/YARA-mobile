@@ -1,0 +1,241 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { resolveApiUrl, apiUrl } from '../lib/constants';
+import {
+  CACHE_KEYS,
+  loadCachedValue,
+  saveCachedValue,
+  clearCachedValue,
+  setCacheStorageAdapter,
+} from '../lib/offlineCache';
+import {
+  getSystemHealth,
+  getVehicles,
+  injectFault,
+  injectDelay,
+  resetPipeline,
+  getStopArrivals,
+  getKioskData,
+  YaraApiError,
+} from '../services/api';
+import { getDataSourceDisplay } from '../lib/dataSource';
+
+describe('constants & env resolution', () => {
+  it('ALWAYS prefers EXPO_PUBLIC_API_URL before browser window.location.hostname', () => {
+    const res = resolveApiUrl('https://yara-core.onrender.com///', {
+      protocol: 'https:',
+      hostname: 'yara-web.vercel.app',
+      port: '',
+    });
+    expect(res).toEqual({
+      baseUrl: 'https://yara-core.onrender.com',
+      configured: true,
+      source: 'env',
+    });
+  });
+
+  it('never falls back to a hardcoded private LAN IP when unset', () => {
+    const res = resolveApiUrl(undefined, {
+      protocol: 'https:',
+      hostname: 'yara-web.vercel.app',
+      port: '',
+    });
+    expect(res.configured).toBe(false);
+    expect(res.baseUrl).toBe('');
+    expect(res.baseUrl).not.toContain('172.16.8.126');
+  });
+
+  it('throws clear error when building URL with unconfigured base', () => {
+    expect(() => apiUrl('/api/v1/vehicles', '')).toThrow(/EXPO_PUBLIC_API_URL/);
+  });
+
+  it('allows local development on localhost:8080 when env is empty', () => {
+    const res = resolveApiUrl('', {
+      protocol: 'http:',
+      hostname: 'localhost',
+      port: '8081',
+    });
+    expect(res.configured).toBe(true);
+    expect(res.baseUrl).toBe('http://localhost:8080');
+  });
+});
+
+describe('offlineCache', () => {
+  const store = new Map<string, string>();
+
+  beforeEach(() => {
+    store.clear();
+    setCacheStorageAdapter({
+      async getItem(k) {
+        return store.get(k) ?? null;
+      },
+      async setItem(k, v) {
+        store.set(k, v);
+      },
+      async removeItem(k) {
+        store.delete(k);
+      },
+    });
+  });
+
+  afterEach(() => {
+    setCacheStorageAdapter(null);
+  });
+
+  it('persists and loads cached snapshots with timestamp', async () => {
+    await saveCachedValue(CACHE_KEYS.TRANSIT_SNAPSHOT, { ts: 12345 }, 999999);
+    const loaded = await loadCachedValue<{ ts: number }>(CACHE_KEYS.TRANSIT_SNAPSHOT);
+    expect(loaded).toEqual({ value: { ts: 12345 }, cachedAt: 999999 });
+
+    await clearCachedValue(CACHE_KEYS.TRANSIT_SNAPSHOT);
+    expect(await loadCachedValue(CACHE_KEYS.TRANSIT_SNAPSHOT)).toBeNull();
+  });
+});
+
+describe('canonical yara-core /api/v1/* contract client', () => {
+  const BASE = 'https://yara.example.com';
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('calls GET /health for subsystem health', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ status: 'ok', service: 'yara-core', vehicle_count: 4 }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const health = await getSystemHealth(BASE);
+    expect(health.status).toBe('ok');
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${BASE}/health`,
+      expect.any(Object)
+    );
+  });
+
+  it('unwraps vehicles from canonical GET /api/v1/vehicles', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        city: 'sim',
+        data_source: 'simulated_kalman',
+        is_live_gps: false,
+        total: 1,
+        vehicles: [{ vehicle_id: 'BUS-001', block_id: 'block_001' }],
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const vehicles = await getVehicles(BASE);
+    expect(vehicles).toHaveLength(1);
+    expect(vehicles[0].vehicle_id).toBe('BUS-001');
+    expect(fetchMock).toHaveBeenCalledWith(
+      `${BASE}/api/v1/vehicles?city=sim`,
+      expect.any(Object)
+    );
+  });
+
+  it('dispatches canonical POST /api/v1/vehicles/{id}/fault and propagates real HTTP errors', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 401,
+      statusText: 'Unauthorized',
+      json: async () => ({
+        error: { code: 'UNAUTHORIZED', message: 'Invalid or missing admin token' },
+      }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      injectDelay('BUS-001', { seconds: 300 }, undefined, BASE)
+    ).rejects.toMatchObject({
+      name: 'YaraApiError',
+      status: 401,
+      code: 'UNAUTHORIZED',
+      message: 'Invalid or missing admin token',
+    });
+
+    const okMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        ok: true,
+        vehicle_id: 'BUS-001',
+        fault_applied: 'delay:+300s',
+        vehicle: { vehicle_id: 'BUS-001', hold_remaining_s: 300 },
+      }),
+    });
+    vi.stubGlobal('fetch', okMock);
+
+    const res = await injectFault(
+      'BUS-001',
+      { kind: 'delay', seconds: 300 },
+      'tok-123',
+      BASE
+    );
+    expect(res.ok).toBe(true);
+    expect(okMock).toHaveBeenCalledWith(
+      `${BASE}/api/v1/vehicles/BUS-001/fault`,
+      expect.objectContaining({
+        method: 'POST',
+        headers: expect.objectContaining({ 'X-Admin-Token': 'tok-123' }),
+      })
+    );
+  });
+
+  it('calls canonical /api/v1/reset, /api/v1/stops/{id}/arrivals, and /api/v1/kiosk/{id}', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ ok: true, arrivals: [], departures: [] }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await resetPipeline(undefined, BASE);
+    await getStopArrivals('CH-S26-01', BASE);
+    await getKioskData('DL-ST-106', BASE);
+
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      `${BASE}/api/v1/reset`,
+      expect.objectContaining({ method: 'POST' })
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      `${BASE}/api/v1/stops/CH-S26-01/arrivals`,
+      expect.any(Object)
+    );
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      3,
+      `${BASE}/api/v1/kiosk/DL-ST-106`,
+      expect.any(Object)
+    );
+  });
+
+  it('throws typed YaraApiError on non-JSON 503 failure', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue({
+        ok: false,
+        status: 503,
+        statusText: 'Service Unavailable',
+        json: async () => {
+          throw new Error('not json');
+        },
+      })
+    );
+
+    await expect(getSystemHealth(BASE)).rejects.toBeInstanceOf(YaraApiError);
+  });
+});
+
+describe('honest DataSourceBadge display', () => {
+  it('labels live GPS, scheduled, simulated, and offline cached distinctly', () => {
+    expect(getDataSourceDisplay('live_gtfs_rt', false).label).toBe('LIVE GPS');
+    expect(getDataSourceDisplay('schedule_interpolated', false).label).toBe('SCHEDULED');
+    expect(getDataSourceDisplay('simulated_kalman', false).label).toBe('KALMAN SIM');
+    expect(getDataSourceDisplay('live_gtfs_rt', true).label).toBe('OFFLINE CACHED');
+  });
+});

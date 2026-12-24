@@ -237,7 +237,7 @@ export const RoutesScreen: React.FC = () => {
               <ActivityIndicator size="small" color="#B17816" />
               <Text style={styles.footerLoaderText}>Loading more routes...</Text>
             </View>
-          ) : null
+          ) : undefined
         }
         ListEmptyComponent={
           isLoading && routes.length === 0 ? (

@@ -1,23 +1,17 @@
 // packages/shared/hooks/useNeonRoutes.ts
+// Consumes canonical /api/v1/routes & /api/v1/stops/* endpoints with honest offline caching.
+
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type { NeonRoute, NeonStop, BusArrival } from '../lib/types';
-import { API_BASE_URL } from '../lib/constants';
-
-interface RoutesApiResponse {
-  routes?: NeonRoute[];
-  total?: number;
-  page?: number;
-  pages?: number;
-  totalPages?: number;
-}
-
-interface StopsApiResponse {
-  stops?: NeonStop[];
-}
-
-interface NearbyStopsApiResponse {
-  stops?: (NeonStop & { buses?: BusArrival[] })[];
-}
+import { IS_API_CONFIGURED } from '../lib/constants';
+import {
+  getRoutes,
+  getRouteStops,
+  searchRoutes as apiSearchRoutes,
+  searchStops as apiSearchStops,
+  getNearbyStops as apiGetNearbyStops,
+} from '../services/api';
+import { CACHE_KEYS, loadCachedValue, saveCachedValue } from '../lib/offlineCache';
 
 export type NearbyStopItem = NeonStop & { buses?: BusArrival[] };
 
@@ -28,6 +22,7 @@ export interface UseNeonRoutesResult {
   totalPages: number;
   isLoading: boolean;
   loading: boolean;
+  isOfflineCached: boolean;
   error: string | null;
   searchResults: NeonRoute[];
   stopSearchResults: NeonStop[];
@@ -47,6 +42,7 @@ export function useNeonRoutes(): UseNeonRoutesResult {
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [isLoading, setIsLoading] = useState(false);
+  const [isOfflineCached, setIsOfflineCached] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchResults, setSearchResults] = useState<NeonRoute[]>([]);
   const [stopSearchResults, setStopSearchResults] = useState<NeonStop[]>([]);
@@ -55,124 +51,115 @@ export function useNeonRoutes(): UseNeonRoutesResult {
 
   const stopsCache = useRef<Record<string, NeonStop[]>>({});
 
-  // Fetch paginated routes
   const fetchRoutes = useCallback(async (page: number = 1, limit: number = 50): Promise<void> => {
     setIsLoading(true);
     setError(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/api/routes?page=${page}&limit=${limit}`);
-      if (!res.ok) {
-        throw new Error(`Failed to fetch routes: ${res.status} ${res.statusText}`);
+      if (!IS_API_CONFIGURED) {
+        throw new Error('EXPO_PUBLIC_API_URL is not configured');
       }
-      const data = (await res.json()) as RoutesApiResponse;
-      if (data.routes) {
-        setRoutes(data.routes);
-        setTotalRoutes(data.total ?? 0);
-        setCurrentPage(data.page ?? 1);
-        setTotalPages(data.pages ?? data.totalPages ?? 1);
+      const data = await getRoutes(page, limit);
+      setRoutes(data.routes);
+      setTotalRoutes(data.total);
+      setCurrentPage(data.page);
+      setTotalPages(data.totalPages);
+      setIsOfflineCached(false);
+      if (page === 1) {
+        void saveCachedValue(CACHE_KEYS.ROUTES_LIST, data.routes);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to fetch routes';
-      console.error('[useNeonRoutes] Failed to fetch routes:', err);
       setError(message);
+      const cached = await loadCachedValue<NeonRoute[]>(CACHE_KEYS.ROUTES_LIST);
+      if (cached && cached.value.length > 0) {
+        setRoutes(cached.value);
+        setTotalRoutes(cached.value.length);
+        setIsOfflineCached(true);
+      }
     } finally {
       setIsLoading(false);
     }
   }, []);
 
-  // Fetch stops for a specific route (with optional direction=0 or 1)
-  const fetchStopsForRoute = useCallback(async (routeId: string, direction?: number): Promise<NeonStop[]> => {
-    const cacheKey = direction !== undefined ? `${routeId}-d${direction}` : routeId;
-    if (stopsCache.current[cacheKey]) {
-      return stopsCache.current[cacheKey];
-    }
-    try {
-      const encodedId = encodeURIComponent(routeId);
-      const url = direction !== undefined
-        ? `${API_BASE_URL}/api/routes/${encodedId}/stops?direction=${direction}`
-        : `${API_BASE_URL}/api/routes/${encodedId}/stops`;
-      const res = await fetch(url);
-      if (!res.ok) {
-        throw new Error(`Failed to fetch stops: ${res.status} ${res.statusText}`);
+  const fetchStopsForRoute = useCallback(
+    async (routeId: string, direction?: number): Promise<NeonStop[]> => {
+      const cacheKey = direction !== undefined ? `${routeId}-d${direction}` : routeId;
+      if (stopsCache.current[cacheKey]) {
+        return stopsCache.current[cacheKey];
       }
-      const data = (await res.json()) as StopsApiResponse;
-      const stops: NeonStop[] = data.stops || [];
-      stopsCache.current[cacheKey] = stops;
-      return stops;
-    } catch (err) {
-      console.error(`[useNeonRoutes] Failed to fetch stops for route ${routeId}:`, err);
-      return [];
-    }
-  }, []);
+      try {
+        const stops = await getRouteStops(routeId, direction ?? 0);
+        stopsCache.current[cacheKey] = stops;
+        return stops;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to load route stops');
+        return [];
+      }
+    },
+    []
+  );
 
-  // Search routes
   const searchRoutes = useCallback(async (query: string): Promise<NeonRoute[]> => {
     if (!query.trim()) {
       setSearchResults([]);
       return [];
     }
     try {
-      const res = await fetch(`${API_BASE_URL}/api/routes/search?q=${encodeURIComponent(query)}&limit=20`);
-      if (!res.ok) {
-        throw new Error(`Failed to search routes: ${res.status} ${res.statusText}`);
-      }
-      const data = (await res.json()) as RoutesApiResponse;
-      const results = data.routes || [];
+      const results = await apiSearchRoutes(query);
       setSearchResults(results);
+      setError(null);
       return results;
     } catch (err) {
-      console.error('[useNeonRoutes] Search failed:', err);
+      setError(err instanceof Error ? err.message : 'Route search failed');
       setSearchResults([]);
       return [];
     }
   }, []);
 
-  // Search stops
   const searchStops = useCallback(async (query: string): Promise<NeonStop[]> => {
     if (!query.trim()) {
       setStopSearchResults([]);
       return [];
     }
     try {
-      const res = await fetch(`${API_BASE_URL}/api/stops/search?q=${encodeURIComponent(query)}&limit=20`);
-      if (!res.ok) {
-        throw new Error(`Failed to search stops: ${res.status} ${res.statusText}`);
-      }
-      const data = (await res.json()) as StopsApiResponse;
-      const results = data.stops || [];
+      const results = await apiSearchStops(query);
       setStopSearchResults(results);
+      setError(null);
       return results;
     } catch (err) {
-      console.error('[useNeonRoutes] Stop search failed:', err);
+      setError(err instanceof Error ? err.message : 'Stop search failed');
       setStopSearchResults([]);
       return [];
     }
   }, []);
 
-  // Fetch nearby stops based on GPS coordinates
-  const fetchNearbyStops = useCallback(async (lat: number, lon: number, limit: number = 5): Promise<NearbyStopItem[]> => {
-    setNearbyLoading(true);
-    try {
-      const res = await fetch(`${API_BASE_URL}/api/stops/nearby?lat=${lat}&lon=${lon}&limit=${limit}`);
-      if (!res.ok) {
-        throw new Error(`Failed to fetch nearby stops: ${res.status} ${res.statusText}`);
+  const fetchNearbyStops = useCallback(
+    async (lat: number, lon: number, limit: number = 5): Promise<NearbyStopItem[]> => {
+      setNearbyLoading(true);
+      try {
+        const stops = await apiGetNearbyStops(lat, lon, limit);
+        setNearbyStops(stops);
+        setError(null);
+        void saveCachedValue(CACHE_KEYS.NEARBY_STOPS, stops);
+        return stops;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'Failed to fetch nearby stops');
+        const cached = await loadCachedValue<NearbyStopItem[]>(CACHE_KEYS.NEARBY_STOPS);
+        if (cached) {
+          setNearbyStops(cached.value);
+          return cached.value;
+        }
+        setNearbyStops([]);
+        return [];
+      } finally {
+        setNearbyLoading(false);
       }
-      const data = (await res.json()) as NearbyStopsApiResponse;
-      const stops: NearbyStopItem[] = data.stops || [];
-      setNearbyStops(stops);
-      return stops;
-    } catch (err) {
-      console.error('[useNeonRoutes] Nearby stops fetch failed:', err);
-      setNearbyStops([]);
-      return [];
-    } finally {
-      setNearbyLoading(false);
-    }
-  }, []);
+    },
+    []
+  );
 
-  // Load initial routes on mount
   useEffect(() => {
-    fetchRoutes(1, 50);
+    void fetchRoutes(1, 50);
   }, [fetchRoutes]);
 
   return {
@@ -182,6 +169,7 @@ export function useNeonRoutes(): UseNeonRoutesResult {
     totalPages,
     isLoading,
     loading: isLoading,
+    isOfflineCached,
     error,
     searchResults,
     stopSearchResults,

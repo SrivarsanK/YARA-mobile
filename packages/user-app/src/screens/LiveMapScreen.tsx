@@ -25,6 +25,7 @@ import {
   OccupancyBadge,
   LiveSignalIcon,
   TripTimeline,
+  ConnectivityBanner,
 } from '@yara/shared';
 import { useTransit } from '../context/TransitContext';
 import { Map } from '../components/Map';
@@ -89,7 +90,18 @@ const NEARBY_ARRIVALS = [
 export const LiveMapScreen: React.FC = () => {
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<any>();
-  const { data, isConnected, isMockFallback, reconnectAttempts, error } = useTransit();
+  const {
+    data,
+    isConnected,
+    isConfigured,
+    isOfflineCached,
+    dataSource,
+    lastCachedAt,
+    isMockFallback,
+    reconnectAttempts,
+    error,
+    reconnect,
+  } = useTransit();
   const [selectedAgency, setSelectedAgency] = useState<AgencyPreset>(AGENCY_PRESETS[0]);
   const [isAgencyModalOpen, setIsAgencyModalOpen] = useState<boolean>(false);
   const [activeRouteCode, setActiveRouteCode] = useState<string>('S26');
@@ -173,7 +185,9 @@ export const LiveMapScreen: React.FC = () => {
       <LiveMapHeader
         selectedAgency={selectedAgency}
         isConnected={isConnected}
+        isOfflineCached={isOfflineCached}
         isMockFallback={isMockFallback}
+        dataSource={dataSource}
         reconnectAttempts={reconnectAttempts}
         error={error}
         onOpenAgencySelector={() => setIsAgencyModalOpen(true)}
@@ -181,6 +195,15 @@ export const LiveMapScreen: React.FC = () => {
         routeCode={activeRouteCode}
         legStateText={legStateLabel}
         userLocationActive={locationActive}
+      />
+
+      <ConnectivityBanner
+        isConnected={isConnected}
+        isConfigured={isConfigured}
+        isOfflineCached={isOfflineCached}
+        lastCachedAt={lastCachedAt}
+        error={error}
+        onRetry={reconnect}
       />
 
       {/* ── Active Routes Horizontal Carousel ────────────────────────────── */}

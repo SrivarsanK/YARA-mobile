@@ -594,21 +594,13 @@ export const DatabaseScreen: React.FC = () => {
 
     try {
       if (query.trim()) {
-        const url = `${API_BASE_URL}/api/routes/search?q=${encodeURIComponent(query.trim())}`;
+        const url = `${API_BASE_URL}/api/v1/routes?q=${encodeURIComponent(query.trim())}&limit=20`;
         const res = await fetch(url, { signal: controller.signal });
         clearTimeout(timer);
 
         if (res.ok) {
           const data: unknown = await res.json();
-          if (Array.isArray(data)) {
-            setRoutesData(data as NeonRoute[]);
-            setRoutesTotal(data.length);
-            setRoutesPage(1);
-            setRoutesTotalPages(1);
-            setRoutesSourceLive(true);
-            setIsSearchingRoutes(true);
-            return;
-          } else if (data && typeof data === 'object' && 'routes' in (data as Record<string, unknown>)) {
+          if (data && typeof data === 'object' && 'routes' in (data as Record<string, unknown>)) {
             const list = (data as { routes: NeonRoute[] }).routes;
             setRoutesData(list);
             setRoutesTotal(list.length);
@@ -620,17 +612,17 @@ export const DatabaseScreen: React.FC = () => {
           }
         }
       } else {
-        const url = `${API_BASE_URL}/api/routes?page=${page}&limit=50`;
+        const url = `${API_BASE_URL}/api/v1/routes?page=${page}&limit=50`;
         const res = await fetch(url, { signal: controller.signal });
         clearTimeout(timer);
 
         if (res.ok) {
-          const data = (await res.json()) as RoutePaginationResponse;
+          const data = (await res.json()) as RoutePaginationResponse & { pages?: number };
           if (data && Array.isArray(data.routes)) {
             setRoutesData(data.routes);
             setRoutesTotal(data.total ?? data.routes.length);
             setRoutesPage(data.page ?? page);
-            setRoutesTotalPages(data.totalPages ?? 1);
+            setRoutesTotalPages(data.pages ?? data.totalPages ?? 1);
             setRoutesSourceLive(true);
             setIsSearchingRoutes(false);
             return;
@@ -683,20 +675,19 @@ export const DatabaseScreen: React.FC = () => {
     const timer = setTimeout(() => controller.abort(), 3500);
 
     try {
-      const url = `${API_BASE_URL}/api/stops/search?q=${encodeURIComponent(query.trim())}`;
+      const url = `${API_BASE_URL}/api/v1/stops/search?q=${encodeURIComponent(query.trim())}`;
       const res = await fetch(url, { signal: controller.signal });
       clearTimeout(timer);
 
       if (res.ok) {
-        const data: unknown = await res.json();
-        if (Array.isArray(data)) {
-          setStopsList(data as NeonStop[]);
-          setStopsSourceLive(true);
-          if (data.length > 0) {
-            handleSelectStop(data[0] as NeonStop);
-          }
-          return;
+        const data = (await res.json()) as { stops?: NeonStop[] } | NeonStop[];
+        const list = Array.isArray(data) ? data : data.stops ?? [];
+        setStopsList(list);
+        setStopsSourceLive(true);
+        if (list.length > 0) {
+          void handleSelectStop(list[0]);
         }
+        return;
       }
     } catch {
       // Offline fallback
@@ -724,18 +715,15 @@ export const DatabaseScreen: React.FC = () => {
     const timer = setTimeout(() => controller.abort(), 3500);
 
     try {
-      const url = `${API_BASE_URL}/api/stops/nearby?lat=${stop.stop_lat}&lon=${stop.stop_lon}&limit=5`;
+      const url = `${API_BASE_URL}/api/v1/stops/${encodeURIComponent(stop.stop_id)}/arrivals`;
       const res = await fetch(url, { signal: controller.signal });
       clearTimeout(timer);
 
       if (res.ok) {
-        const data: unknown = await res.json();
-        if (Array.isArray(data)) {
-          const items = data as StopNearbyItem[];
-          if (items.length > 0 && Array.isArray(items[0].arrivals)) {
-            setNearbyArrivals(items[0].arrivals);
-            return;
-          }
+        const data = (await res.json()) as { arrivals?: BusArrival[] };
+        if (Array.isArray(data.arrivals)) {
+          setNearbyArrivals(data.arrivals);
+          return;
         }
       }
     } catch {
@@ -763,7 +751,7 @@ export const DatabaseScreen: React.FC = () => {
     const timer = setTimeout(() => controller.abort(), 3500);
 
     try {
-      const res = await fetch(`${API_BASE_URL}/eta`, { signal: controller.signal });
+      const res = await fetch(`${API_BASE_URL}/api/v1/eta`, { signal: controller.signal });
       clearTimeout(timer);
 
       if (res.ok) {
@@ -805,7 +793,7 @@ export const DatabaseScreen: React.FC = () => {
     const timer = setTimeout(() => controller.abort(), 3500);
 
     try {
-      const res = await fetch(`${API_BASE_URL}/model/info`, { signal: controller.signal });
+      const res = await fetch(`${API_BASE_URL}/health`, { signal: controller.signal });
       clearTimeout(timer);
 
       if (res.ok) {
@@ -840,7 +828,7 @@ export const DatabaseScreen: React.FC = () => {
     const timer = setTimeout(() => controller.abort(), 3500);
 
     try {
-      const res = await fetch(`${API_BASE_URL}/routes`, { signal: controller.signal });
+      const res = await fetch(`${API_BASE_URL}/api/v1/routes?page=1&limit=50`, { signal: controller.signal });
       clearTimeout(timer);
 
       if (res.ok) {

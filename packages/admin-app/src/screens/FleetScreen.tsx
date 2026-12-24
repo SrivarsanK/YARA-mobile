@@ -50,7 +50,7 @@ import Svg, {
   Stop,
 } from 'react-native-svg';
 import {
-  SIM_BASE_URL,
+  getVehicles,
   S26_CORRIDOR_STOPS,
   colors,
   typography,
@@ -332,38 +332,21 @@ export const FleetScreen: React.FC = () => {
     }
   }, [selectedVehicleId, activeVehicleId]);
 
-  // Fetch vehicles list from Simulator API
+  // Fetch vehicles list from canonical yara-core /api/v1/vehicles endpoint
   const fetchVehicles = useCallback(async () => {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2500);
-      const res = await fetch(`${SIM_BASE_URL}/vehicles`, {
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      if (res.ok) {
-        const data: VehicleTelemetry[] = await res.json();
-        if (Array.isArray(data) && data.length > 0) {
-          setVehicles(data);
-          setContextVehicles(data);
-          setIsLive(true);
-          setLastUpdated(new Date());
-          return;
-        }
+      const data = await getVehicles();
+      if (Array.isArray(data) && data.length > 0) {
+        setVehicles(data);
+        setContextVehicles(data);
+        setIsLive(true);
+        setLastUpdated(new Date());
+        return;
       }
     } catch {
-      // Offline fallback handling
+      // Backend unreachable; show offline status honestly
     }
 
-    // Keep current or set fallback
-    setVehicles(prev => {
-      if (prev.length === 0) {
-        setContextVehicles(MOCK_VEHICLES);
-        return MOCK_VEHICLES;
-      }
-      return prev;
-    });
     setIsLive(false);
     setLastUpdated(new Date());
   }, [setContextVehicles]);

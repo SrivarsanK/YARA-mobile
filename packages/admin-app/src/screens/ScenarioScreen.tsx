@@ -31,16 +31,18 @@ import {
   Check,
 } from 'lucide-react-native';
 import {
-  SIM_BASE_URL,
-  API_BASE_URL,
+  getSystemHealth,
+  getVehicles,
+  injectFault,
+  resetPipeline,
   colors,
   typography,
 } from '@yara/shared';
 import type {
-  VehicleTelemetry,
   DelayRequest,
   DropoutRequest,
   CrowdSpikeRequest,
+  FaultRequest,
 } from '@yara/shared';
 import { useAdmin } from '../context/AdminContext';
 
@@ -363,62 +365,41 @@ export const ScenarioScreen: React.FC = () => {
     []
   );
 
-  // Check health
+  // Check health via canonical /health
   const checkHealth = useCallback(async () => {
     setHealth(prev => ({ ...prev, checking: true }));
-
-    let simOk = false;
-    let etaOk = false;
-
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2500);
-      const simRes = await fetch(`${SIM_BASE_URL}/health`, { signal: controller.signal });
-      clearTimeout(timeoutId);
-      simOk = simRes.ok;
+      const res = await getSystemHealth();
+      setHealth({
+        sim: res.subsystems.simulator.status === 'ok',
+        kalman: res.subsystems.kalman.status === 'ok',
+        eta: res.subsystems.eta_engine.status === 'ok',
+        checking: false,
+      });
     } catch {
-      simOk = false;
+      setHealth({
+        sim: false,
+        kalman: false,
+        eta: false,
+        checking: false,
+      });
     }
-
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2500);
-      const etaRes = await fetch(`${API_BASE_URL}/eta`, { signal: controller.signal });
-      clearTimeout(timeoutId);
-      etaOk = etaRes.ok;
-    } catch {
-      etaOk = false;
-    }
-
-    setHealth({
-      sim: simOk,
-      kalman: simOk,
-      eta: etaOk,
-      checking: false,
-    });
   }, []);
 
-  // Fetch vehicles
+  // Fetch vehicles via canonical /api/v1/vehicles
   const fetchVehicles = useCallback(async () => {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3000);
-      const res = await fetch(`${SIM_BASE_URL}/vehicles`, { signal: controller.signal });
-      clearTimeout(timeoutId);
-
-      if (res.ok) {
-        const data: VehicleTelemetry[] = await res.json();
-        if (Array.isArray(data) && data.length > 0) {
-          setVehicles(data);
-          setVehicleList(data.map(v => v.vehicle_id));
-          if (!selectedVehicleId) {
-            setSelectedVehicleId(data[0].vehicle_id);
-          }
-          return;
+      const data = await getVehicles();
+      if (Array.isArray(data) && data.length > 0) {
+        setVehicles(data);
+        setVehicleList(data.map(v => v.vehicle_id));
+        if (!selectedVehicleId) {
+          setSelectedVehicleId(data[0].vehicle_id);
         }
+        return;
       }
     } catch {
-      // Offline fallback
+      // Backend unreachable
     }
     setVehicleList(DEFAULT_VEHICLE_IDS);
   }, [selectedVehicleId, setSelectedVehicleId, setVehicles]);
@@ -506,7 +487,7 @@ export const ScenarioScreen: React.FC = () => {
   );
 
   /**
-   * Dispatches a single HTTP injection call to the simulator
+   * Dispatches a single canonical POST /api/v1/vehicles/{id}/fault call
    */
   const executeInjectStage = useCallback(
     async (
@@ -514,166 +495,108 @@ export const ScenarioScreen: React.FC = () => {
       targetId: string,
       stageNum: number
     ): Promise<boolean> => {
-      const url = `${SIM_BASE_URL}/vehicles/${targetId}${stage.endpoint}`;
-      const payload = stage.payload;
-
-      const controller = new AbortController();
-      engineStateRef.current.abortController = controller;
-      const timeoutId = setTimeout(() => controller.abort(), 4000);
+      let fault: FaultRequest;
+      let historyType: 'delay' | 'gnss-dropout' | 'crowd-spike' = 'delay';
+      if (stage.type === 'inject_dropout') {
+        historyType = 'gnss-dropout';
+        const p = stage.payload as DropoutRequest | undefined;
+        fault = { kind: 'gnss_dropout', duration_s: p?.duration_s ?? 10 };
+      } else if (stage.type === 'inject_crowd') {
+        historyType = 'crowd-spike';
+        const p = stage.payload as CrowdSpikeRequest | undefined;
+        fault = {
+          kind: 'crowd_spike',
+          band: p?.band ?? 'STANDING_ROOM',
+          duration_s: p?.duration_s ?? 30,
+        };
+      } else {
+        const p = stage.payload as DelayRequest | undefined;
+        fault = { kind: 'delay', seconds: p?.seconds ?? 300 };
+      }
 
       try {
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: payload ? JSON.stringify(payload) : undefined,
-          signal: controller.signal,
+        const responseData = await injectFault(targetId, fault);
+        addLog(
+          `Stage ${stageNum}: ${stage.name}`,
+          `HTTP 200 OK - ${stage.description}`,
+          'success',
+          stage.deltaSec ?? 0,
+          200,
+          stageNum
+        );
+        addInjectEntry({
+          vehicleId: targetId,
+          type: historyType,
+          payload: fault,
+          response: responseData.vehicle,
         });
-        clearTimeout(timeoutId);
-
-        if (res.ok) {
-          const responseData = await res.json().catch(() => null);
-          addLog(
-            `Stage ${stageNum}: ${stage.name}`,
-            `HTTP 200 OK — ${stage.description}`,
-            'success',
-            stage.deltaSec ?? 0,
-            200,
-            stageNum
-          );
-
-          // Add to admin history context
-          let historyType: 'delay' | 'gnss-dropout' | 'crowd-spike' = 'delay';
-          if (stage.type === 'inject_dropout') historyType = 'gnss-dropout';
-          if (stage.type === 'inject_crowd') historyType = 'crowd-spike';
-
-          addInjectEntry({
-            vehicleId: targetId,
-            type: historyType,
-            payload: payload ?? {},
-            response: responseData ?? undefined,
-          });
-          return true;
-        } else {
-          // Simulator returned error code
-          const errText = await res.text().catch(() => 'Server error');
-          addLog(
-            `Stage ${stageNum}: ${stage.name} Failed`,
-            `HTTP ${res.status}: ${errText} — Simulated local fallback`,
-            'warning',
-            stage.deltaSec ?? 0,
-            res.status,
-            stageNum
-          );
-          return true; // continue in simulation mode
-        }
+        return true;
       } catch (err: unknown) {
-        clearTimeout(timeoutId);
         if (isEngineAborted()) {
           return false;
         }
-
-        // Offline / Simulation mode dispatch
+        const msg = err instanceof Error ? err.message : 'Request failed';
         addLog(
-          `Stage ${stageNum}: ${stage.name} (Offline Sim)`,
-          `SIM unreachable — dispatched synthetic telemetry event`,
-          'info',
-          stage.deltaSec ?? 0,
-          'OFFLINE',
+          `Stage ${stageNum}: ${stage.name} Failed`,
+          `Backend rejected or unreachable: ${msg}`,
+          'error',
+          0,
+          'ERR',
           stageNum
         );
-        return true;
+        showToast(`Stage ${stageNum} failed: ${msg}`, 'error');
+        return false;
       }
     },
-    [addLog, addInjectEntry, isEngineAborted]
+    [addLog, addInjectEntry, isEngineAborted, showToast]
   );
 
   /**
-   * Executes multi-fault stress test concurrently
+   * Executes multi-fault stress test concurrently via canonical fault endpoint
    */
   const executeMultiInject = useCallback(
     async (targetId: string, stageNum: number): Promise<boolean> => {
-      const delayPayload: DelayRequest = { seconds: 300 };
-      const dropoutPayload: DropoutRequest = { duration_s: 15 };
-      const crowdPayload: CrowdSpikeRequest = {
-        band: 'STANDING_ROOM_ONLY',
-        duration_s: 30,
-      };
-
-      const calls = [
-        fetch(`${SIM_BASE_URL}/vehicles/${targetId}/delay`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(delayPayload),
-        }),
-        fetch(`${SIM_BASE_URL}/vehicles/${targetId}/gnss-dropout`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(dropoutPayload),
-        }),
-        fetch(`${SIM_BASE_URL}/vehicles/${targetId}/crowd-spike`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(crowdPayload),
-        }),
+      const faults: Array<{ type: 'delay' | 'gnss-dropout' | 'crowd-spike'; req: FaultRequest }> = [
+        { type: 'delay', req: { kind: 'delay', seconds: 300 } },
+        { type: 'gnss-dropout', req: { kind: 'gnss_dropout', duration_s: 15 } },
+        {
+          type: 'crowd-spike',
+          req: { kind: 'crowd_spike', band: 'STANDING_ROOM', duration_s: 30 },
+        },
       ];
 
-      try {
-        const results = await Promise.allSettled(calls);
-        const allOk = results.every(
-          r => r.status === 'fulfilled' && r.value.ok
-        );
+      const results = await Promise.allSettled(
+        faults.map(f => injectFault(targetId, f.req))
+      );
+      const succeeded = results.filter(r => r.status === 'fulfilled').length;
 
-        if (allOk) {
-          addLog(
-            `Stage ${stageNum}: Simultaneous Triple Fault`,
-            `HTTP 200 OK — Fired Delay (+300s), GNSS Dropout (15s), Crowd Spike (30s) concurrently`,
-            'success',
-            300,
-            200,
-            stageNum
-          );
-        } else {
-          addLog(
-            `Stage ${stageNum}: Triple Fault Dispatched`,
-            `Dispatched concurrent payload matrix (offline/sim fallback active)`,
-            'warning',
-            300,
-            'SIM',
-            stageNum
-          );
-        }
-
-        // Record to Admin Context
-        addInjectEntry({
-          vehicleId: targetId,
-          type: 'delay',
-          payload: delayPayload,
-        });
-        addInjectEntry({
-          vehicleId: targetId,
-          type: 'gnss-dropout',
-          payload: dropoutPayload,
-        });
-        addInjectEntry({
-          vehicleId: targetId,
-          type: 'crowd-spike',
-          payload: crowdPayload,
-        });
-
-        return true;
-      } catch {
+      if (succeeded === faults.length) {
         addLog(
-          `Stage ${stageNum}: Triple Fault Simulated`,
-          `Fired 3 synthetic faults to local vehicle state engine`,
-          'info',
+          `Stage ${stageNum}: Simultaneous Triple Fault`,
+          'HTTP 200 OK - Fired Delay (+300s), GNSS Dropout (15s), Crowd Spike (30s) concurrently',
+          'success',
           300,
-          'OFFLINE',
+          200,
           stageNum
+        );
+        faults.forEach(f =>
+          addInjectEntry({ vehicleId: targetId, type: f.type, payload: f.req })
         );
         return true;
       }
+
+      addLog(
+        `Stage ${stageNum}: Triple Fault Failed`,
+        `Only ${succeeded}/${faults.length} fault calls succeeded`,
+        'error',
+        0,
+        'ERR',
+        stageNum
+      );
+      showToast(`Triple fault failed (${succeeded}/${faults.length} succeeded)`, 'error');
+      return false;
     },
-    [addLog, addInjectEntry]
+    [addLog, addInjectEntry, showToast]
   );
 
   // ─── Main Scenario Runner ──────────────────────────────────────────────────
@@ -799,20 +722,15 @@ export const ScenarioScreen: React.FC = () => {
     setCurrentStageIdx(0);
     setStageCountdown(null);
 
-    // Call backend simulator reset
+    // Call canonical yara-core reset
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2500);
-      await fetch(`${SIM_BASE_URL}/reset`, {
-        method: 'POST',
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-      addLog('Simulation & Scenario Reset', 'Simulator restored to baseline state', 'success');
-      showToast('Scenario & Simulator Reset', 'success');
-    } catch {
-      addLog('Scenario Reset', 'Reset scenario execution state to Stage 1', 'info');
-      showToast('Scenario Reset', 'info');
+      await resetPipeline();
+      addLog('Pipeline & Scenario Reset', 'yara-core restored to baseline state', 'success');
+      showToast('Scenario & Pipeline Reset', 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Reset failed';
+      addLog('Backend Reset Failed', msg, 'error');
+      showToast(`Backend reset failed: ${msg}`, 'error');
     }
 
     fetchVehicles();

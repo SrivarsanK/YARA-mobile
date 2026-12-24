@@ -28,6 +28,10 @@ import {
 import {
   SIM_BASE_URL,
   API_BASE_URL,
+  getVehicles,
+  getSystemHealth,
+  injectFault,
+  resetPipeline,
   colors,
   typography,
 } from '@yara/shared';
@@ -35,9 +39,7 @@ import type {
   VehicleTelemetry,
   OccupancyBand,
   EventLogEntry,
-  DelayRequest,
-  DropoutRequest,
-  CrowdSpikeRequest,
+  FaultRequest,
 } from '@yara/shared';
 import { useAdmin } from '../context/AdminContext';
 
@@ -137,75 +139,46 @@ export const InjectScreen: React.FC = () => {
     setEventLogs(prev => [newEntry, ...prev].slice(0, 30));
   }, []);
 
-  // Fetch vehicles
+  // Fetch vehicles via canonical /api/v1/vehicles
   const fetchVehicles = useCallback(async () => {
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3000);
-      const res = await fetch(`${SIM_BASE_URL}/vehicles`, {
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      if (res.ok) {
-        const data: VehicleTelemetry[] = await res.json();
-        if (Array.isArray(data) && data.length > 0) {
-          setVehicles(data);
-          const ids = data.map(v => v.vehicle_id);
-          setVehicleList(ids);
-          const active = data.find(v => v.vehicle_id === activeVehicleId) ?? data[0];
-          setActiveTelemetry(active);
-          if (!selectedVehicleId) {
-            setSelectedVehicleId(active.vehicle_id);
-          }
-          return;
+      const data = await getVehicles();
+      if (Array.isArray(data) && data.length > 0) {
+        setVehicles(data);
+        const ids = data.map(v => v.vehicle_id);
+        setVehicleList(ids);
+        const active = data.find(v => v.vehicle_id === activeVehicleId) ?? data[0];
+        setActiveTelemetry(active);
+        if (!selectedVehicleId) {
+          setSelectedVehicleId(active.vehicle_id);
         }
+        return;
       }
     } catch {
-      // Backend not reached, keep fallback
+      // Backend unreachable
     }
     setVehicleList(DEFAULT_VEHICLE_IDS);
   }, [activeVehicleId, selectedVehicleId, setSelectedVehicleId, setVehicles]);
 
-  // Check pipeline health
+  // Check pipeline health via canonical /health
   const checkHealth = useCallback(async () => {
     setHealth(prev => ({ ...prev, checking: true }));
-
-    let simOk = false;
-    let etaOk = false;
-    let kalmanOk = false;
-
-    // Check SIM
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2500);
-      const simRes = await fetch(`${SIM_BASE_URL}/health`, { signal: controller.signal });
-      clearTimeout(timeoutId);
-      simOk = simRes.ok;
+      const res = await getSystemHealth();
+      setHealth({
+        sim: res.subsystems.simulator.status === 'ok',
+        kalman: res.subsystems.kalman.status === 'ok',
+        eta: res.subsystems.eta_engine.status === 'ok',
+        checking: false,
+      });
     } catch {
-      simOk = false;
+      setHealth({
+        sim: false,
+        kalman: false,
+        eta: false,
+        checking: false,
+      });
     }
-
-    // Check ETA Engine
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 2500);
-      const etaRes = await fetch(`${API_BASE_URL}/eta`, { signal: controller.signal });
-      clearTimeout(timeoutId);
-      etaOk = etaRes.ok;
-    } catch {
-      etaOk = false;
-    }
-
-    // Kalman service status (tied to SIM connection / live telemetry)
-    kalmanOk = simOk;
-
-    setHealth({
-      sim: simOk,
-      kalman: kalmanOk,
-      eta: etaOk,
-      checking: false,
-    });
   }, []);
 
   // Initial load
@@ -231,136 +204,88 @@ export const InjectScreen: React.FC = () => {
     setRefreshing(false);
   };
 
-  // Perform injection call
+  // Perform canonical fault injection call — never fakes success on failure
   const performInject = async (
     actionName: string,
-    url: string,
-    body: DelayRequest | DropoutRequest | CrowdSpikeRequest | null,
+    fault: FaultRequest,
     deltaSec = 0,
     toastMessage: string,
     historyType: 'delay' | 'gnss-dropout' | 'crowd-spike'
   ) => {
     setLoadingAction(actionName);
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 4000);
-
     try {
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: body ? JSON.stringify(body) : undefined,
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-
-      if (res.ok) {
-        const responseData = await res.json().catch(() => null);
-        showToast(toastMessage, 'success');
-        addLocalEvent(`${actionName} applied on ${activeVehicleId}`, deltaSec);
-        addInjectEntry({
-          vehicleId: activeVehicleId,
-          type: historyType,
-          payload: body ?? {},
-          response: responseData ?? undefined,
-        });
-      } else {
-        // Mock fallback simulation
-        showToast(`${actionName} sent (simulation mode)`, 'info');
-        addLocalEvent(`${actionName} simulated on ${activeVehicleId}`, deltaSec);
-        addInjectEntry({
-          vehicleId: activeVehicleId,
-          type: historyType,
-          payload: body ?? {},
-        });
-      }
-    } catch {
-      clearTimeout(timeoutId);
-      // Simulation mode feedback
-      showToast(`${actionName} dispatched (offline sim)`, 'info');
-      addLocalEvent(`${actionName} dispatched on ${activeVehicleId}`, deltaSec);
+      const responseData = await injectFault(activeVehicleId, fault);
+      showToast(toastMessage, 'success');
+      addLocalEvent(`${actionName} applied on ${activeVehicleId}`, deltaSec);
       addInjectEntry({
         vehicleId: activeVehicleId,
         type: historyType,
-        payload: body ?? {},
+        payload: fault,
+        response: responseData.vehicle,
       });
+      await fetchVehicles();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Request failed';
+      showToast(`${actionName} failed: ${msg}`, 'error');
+      addLocalEvent(`${actionName} FAILED on ${activeVehicleId}: ${msg}`, 0);
     } finally {
-      setTimeout(() => setLoadingAction(null), 500);
-      // Background poll vehicles to reflect changes
-      fetchVehicles();
+      setLoadingAction(null);
     }
   };
 
   // Quick action handlers
   const handleQuickDelay = () => {
-    const body: DelayRequest = { seconds: 300 };
-    performInject(
+    void performInject(
       'Delay (+5 min)',
-      `${SIM_BASE_URL}/vehicles/${activeVehicleId}/delay`,
-      body,
+      { kind: 'delay', seconds: 300 },
       300,
-      'Delay injected — ETA updating...',
+      'Delay injected: ETA & dwell recovery updated',
       'delay'
     );
   };
 
   const handleQuickDropout = () => {
-    const body: DropoutRequest = { duration_s: 10 };
-    performInject(
+    void performInject(
       'GNSS Dropout (10s)',
-      `${SIM_BASE_URL}/vehicles/${activeVehicleId}/gnss-dropout`,
-      body,
+      { kind: 'gnss_dropout', duration_s: 10 },
       0,
-      'GNSS dropout injected — Kalman holding state',
+      'GNSS dropout active: 4D Kalman holding trajectory',
       'gnss-dropout'
     );
   };
 
   const handleQuickCrowd = () => {
-    const body: CrowdSpikeRequest = {
-      band: 'STANDING_ROOM_ONLY',
-      duration_s: 30,
-    };
-    performInject(
+    void performInject(
       'Crowd Spike (30s)',
-      `${SIM_BASE_URL}/vehicles/${activeVehicleId}/crowd-spike`,
-      body,
+      { kind: 'crowd_spike', band: 'STANDING_ROOM', duration_s: 30 },
       0,
-      'Crowd spike injected — Occupancy updated',
+      'Crowd spike injected: Occupancy updated',
       'crowd-spike'
     );
   };
 
   const handleResetSimulation = async () => {
     setLoadingAction('Reset');
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3000);
-
     try {
-      await fetch(`${SIM_BASE_URL}/reset`, {
-        method: 'POST',
-        signal: controller.signal,
-      });
-      clearTimeout(timeoutId);
-      showToast('Simulation reset to baseline', 'success');
-      addLocalEvent('Simulation reset to baseline state', 0);
-    } catch {
-      clearTimeout(timeoutId);
-      showToast('Simulation state reset', 'info');
-      addLocalEvent('Simulation state reset (local)', 0);
+      await resetPipeline();
+      showToast('Pipeline reset to baseline', 'success');
+      addLocalEvent('Pipeline reset to baseline state', 0);
+      await fetchVehicles();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Reset failed';
+      showToast(`Reset failed: ${msg}`, 'error');
+      addLocalEvent(`Reset FAILED: ${msg}`, 0);
     } finally {
-      setTimeout(() => setLoadingAction(null), 500);
-      fetchVehicles();
+      setLoadingAction(null);
     }
   };
 
   // Custom action handlers
   const handleCustomDelay = () => {
-    const body: DelayRequest = { seconds: customDelaySec };
     const min = Math.round(customDelaySec / 60);
-    performInject(
+    void performInject(
       `Custom Delay (+${min}m)`,
-      `${SIM_BASE_URL}/vehicles/${activeVehicleId}/delay`,
-      body,
+      { kind: 'delay', seconds: customDelaySec },
       customDelaySec,
       `Delay (+${min}m) injected on ${activeVehicleId}`,
       'delay'
@@ -368,11 +293,9 @@ export const InjectScreen: React.FC = () => {
   };
 
   const handleCustomDropout = () => {
-    const body: DropoutRequest = { duration_s: customDropoutSec };
-    performInject(
+    void performInject(
       `Custom Dropout (${customDropoutSec}s)`,
-      `${SIM_BASE_URL}/vehicles/${activeVehicleId}/gnss-dropout`,
-      body,
+      { kind: 'gnss_dropout', duration_s: customDropoutSec },
       0,
       `GNSS Dropout (${customDropoutSec}s) injected`,
       'gnss-dropout'
@@ -380,14 +303,9 @@ export const InjectScreen: React.FC = () => {
   };
 
   const handleCustomCrowd = () => {
-    const body: CrowdSpikeRequest = {
-      band: customCrowdBand,
-      duration_s: customCrowdDurationSec,
-    };
-    performInject(
+    void performInject(
       `Crowd Spike (${customCrowdBand})`,
-      `${SIM_BASE_URL}/vehicles/${activeVehicleId}/crowd-spike`,
-      body,
+      { kind: 'crowd_spike', band: customCrowdBand, duration_s: customCrowdDurationSec },
       0,
       `Crowd spike (${customCrowdBand}) injected for ${customCrowdDurationSec}s`,
       'crowd-spike'
@@ -680,7 +598,7 @@ export const InjectScreen: React.FC = () => {
               <Text style={styles.actionBtnDesc}>
                 Propagate +300s ETA compounding to inbound trip
               </Text>
-              <Text style={styles.actionBtnEndpoint}>POST /vehicles/{activeVehicleId}/delay</Text>
+              <Text style={styles.actionBtnEndpoint}>POST /api/v1/vehicles/{activeVehicleId}/fault</Text>
             </TouchableOpacity>
 
             {/* GNSS Dropout Button */}
@@ -702,7 +620,7 @@ export const InjectScreen: React.FC = () => {
               <Text style={styles.actionBtnDesc}>
                 Cut GPS telemetry for 10s — test Kalman dead reckoning
               </Text>
-              <Text style={styles.actionBtnEndpoint}>POST /vehicles/{activeVehicleId}/gnss-dropout</Text>
+              <Text style={styles.actionBtnEndpoint}>POST /api/v1/vehicles/{activeVehicleId}/fault</Text>
             </TouchableOpacity>
 
             {/* Crowd Spike Button */}
@@ -724,7 +642,7 @@ export const InjectScreen: React.FC = () => {
               <Text style={styles.actionBtnDesc}>
                 Elevate occupancy to STANDING_ROOM for 30s
               </Text>
-              <Text style={styles.actionBtnEndpoint}>POST /vehicles/{activeVehicleId}/crowd-spike</Text>
+              <Text style={styles.actionBtnEndpoint}>POST /api/v1/vehicles/{activeVehicleId}/fault</Text>
             </TouchableOpacity>
 
             {/* Reset Simulation Button */}
@@ -746,7 +664,7 @@ export const InjectScreen: React.FC = () => {
               <Text style={styles.actionBtnDesc}>
                 Clear all active delays, dropouts and restore normal cadence
               </Text>
-              <Text style={styles.actionBtnEndpoint}>POST /reset</Text>
+              <Text style={styles.actionBtnEndpoint}>POST /api/v1/reset</Text>
             </TouchableOpacity>
           </View>
         </View>

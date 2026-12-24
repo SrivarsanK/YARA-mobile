@@ -31,6 +31,7 @@ import {
 import {
   ETABreakdownBar,
   AGENCY_PRESETS,
+  DataSourceBadge,
   type OccupancyBand,
   type EventLogEntry,
 } from '@yara/shared';
@@ -133,7 +134,7 @@ export const KioskScreen: React.FC = () => {
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height || width >= 768;
 
-  const { data, isConnected } = useTransit();
+  const { data, isConnected, isOfflineCached, dataSource } = useTransit();
   const [timeStr, setTimeStr] = useState<string>('');
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
@@ -315,34 +316,11 @@ export const KioskScreen: React.FC = () => {
               <Text style={styles.clockText}>{timeStr || '12:00:00'}</Text>
             </View>
 
-            {/* Connection Beacon */}
-            <View
-              style={[
-                styles.beaconPill,
-                {
-                  backgroundColor: isConnected ? 'rgba(16, 185, 129, 0.15)' : 'rgba(245, 158, 11, 0.15)',
-                  borderColor: isConnected ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.35)',
-                },
-              ]}
-            >
-              <Animated.View
-                style={[
-                  styles.beaconDot,
-                  {
-                    backgroundColor: isConnected ? '#10B981' : '#F59E0B',
-                    opacity: pulseAnim,
-                  },
-                ]}
-              />
-              <Text
-                style={[
-                  styles.beaconText,
-                  { color: isConnected ? '#34D399' : '#FCD34D' },
-                ]}
-              >
-                {isConnected ? 'LIVE FEED' : 'SIM FEED'}
-              </Text>
-            </View>
+            {/* Honest Data Provenance Beacon */}
+            <DataSourceBadge
+              dataSource={dataSource}
+              isOfflineCached={!isConnected && isOfflineCached}
+            />
 
             {/* Exit Button */}
             <TouchableOpacity onPress={handleExit} style={styles.exitBtn} activeOpacity={0.8}>
