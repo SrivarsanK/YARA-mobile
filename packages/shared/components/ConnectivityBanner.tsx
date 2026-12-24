@@ -21,7 +21,7 @@ export const ConnectivityBanner: React.FC<ConnectivityBannerProps> = ({
   error,
   onRetry,
 }) => {
-  if (isConnected && isConfigured) {
+  if (isConnected && isConfigured && !error && !isOfflineCached) {
     return null;
   }
 
@@ -31,6 +31,10 @@ export const ConnectivityBanner: React.FC<ConnectivityBannerProps> = ({
 
   const message = !isConfigured
     ? 'Backend URL not configured. Set EXPO_PUBLIC_API_URL to your yara-core server.'
+    : isConnected && error
+    ? error
+    : isConnected && isOfflineCached
+    ? `Reconnected to yara-core: displaying cached snapshot${cachedLabel} until fresh telemetry arrives.`
     : isOfflineCached
     ? `Offline mode: displaying last cached transit snapshot${cachedLabel}.`
     : error || 'Degraded connectivity: reconnecting to yara-core...';

@@ -134,7 +134,15 @@ export const KioskScreen: React.FC = () => {
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height || width >= 768;
 
-  const { data, isConnected, isOfflineCached, dataSource } = useTransit();
+  const {
+    data,
+    isConnected,
+    isConfigured,
+    isOfflineCached,
+    dataSource,
+    error,
+    reconnect,
+  } = useTransit();
   const [timeStr, setTimeStr] = useState<string>('');
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
@@ -230,14 +238,32 @@ export const KioskScreen: React.FC = () => {
           </TouchableOpacity>
         </View>
 
-        {/* Loading card */}
+        {/* Loading or unconfigured/error card */}
         <View style={styles.loadingContainer}>
           <View style={styles.loadingCard}>
-            <ActivityIndicator size="large" color="#F7A501" />
-            <Text style={styles.loadingTitle}>Connecting to Yara Transit Stream...</Text>
-            <Text style={styles.loadingSubtitle}>
-              Waiting for live Kalman sensor fusion & GTFS snapshot telemetry
-            </Text>
+            {!isConfigured ? (
+              <>
+                <Text style={styles.loadingTitle}>Backend URL Not Configured</Text>
+                <Text style={styles.loadingSubtitle}>
+                  {error ?? 'Set EXPO_PUBLIC_API_URL to your running yara-core deployment to start kiosk telemetry.'}
+                </Text>
+              </>
+            ) : (
+              <>
+                <ActivityIndicator size="large" color="#F7A501" />
+                <Text style={styles.loadingTitle}>
+                  {error ? 'Unable to Reach Yara Transit Stream' : 'Connecting to Yara Transit Stream...'}
+                </Text>
+                <Text style={styles.loadingSubtitle}>
+                  {error ?? 'Waiting for live Kalman sensor fusion & GTFS snapshot telemetry'}
+                </Text>
+                {error && (
+                  <TouchableOpacity onPress={reconnect} style={styles.exitBtn} activeOpacity={0.8}>
+                    <Text style={styles.exitBtnText}>Retry Connection</Text>
+                  </TouchableOpacity>
+                )}
+              </>
+            )}
           </View>
         </View>
 
@@ -319,8 +345,45 @@ export const KioskScreen: React.FC = () => {
             {/* Honest Data Provenance Beacon */}
             <DataSourceBadge
               dataSource={dataSource}
-              isOfflineCached={!isConnected && isOfflineCached}
+              isOfflineCached={isOfflineCached}
             />
+
+            {/* Transport Connection Status Indicator (independent of snapshot provenance) */}
+            {(!isConnected || Boolean(error) || isOfflineCached) && (
+              <TouchableOpacity
+                onPress={reconnect}
+                activeOpacity={0.8}
+                style={[
+                  styles.beaconPill,
+                  {
+                    backgroundColor: !isConnected
+                      ? 'rgba(239, 68, 68, 0.16)'
+                      : 'rgba(245, 158, 11, 0.16)',
+                    borderColor: !isConnected
+                      ? 'rgba(239, 68, 68, 0.45)'
+                      : 'rgba(245, 158, 11, 0.45)',
+                  },
+                ]}
+              >
+                <Animated.View
+                  style={[
+                    styles.beaconDot,
+                    {
+                      backgroundColor: !isConnected ? '#EF4444' : '#F59E0B',
+                      opacity: pulseAnim,
+                    },
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.beaconText,
+                    { color: !isConnected ? '#FCA5A5' : '#FCD34D' },
+                  ]}
+                >
+                  {!isConnected ? 'RECONNECTING' : 'AWAITING FRESH FRAME'}
+                </Text>
+              </TouchableOpacity>
+            )}
 
             {/* Exit Button */}
             <TouchableOpacity onPress={handleExit} style={styles.exitBtn} activeOpacity={0.8}>

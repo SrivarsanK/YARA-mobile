@@ -37,6 +37,7 @@ export const RoutesScreen: React.FC = () => {
     totalPages,
     currentPage,
     isLoading,
+    isOfflineCached,
     error,
     fetchRoutes,
   } = useRoutes();
@@ -150,11 +151,36 @@ export const RoutesScreen: React.FC = () => {
             </Text>
           </View>
         </View>
-        <View style={styles.streamBadge}>
-          <View style={styles.streamDot} />
-          <Text style={styles.streamBadgeText}>Active Stream</Text>
+        <View
+          style={[
+            styles.streamBadge,
+            isOfflineCached && styles.cachedBadge,
+          ]}
+        >
+          <View
+            style={[
+              styles.streamDot,
+              isOfflineCached && styles.cachedDot,
+            ]}
+          />
+          <Text
+            style={[
+              styles.streamBadgeText,
+              isOfflineCached && styles.cachedBadgeText,
+            ]}
+          >
+            {isOfflineCached ? 'Offline Cache' : 'Schedule API'}
+          </Text>
         </View>
       </View>
+
+      {isOfflineCached && routes.length > 0 && (
+        <View accessibilityRole="alert" style={styles.cachedNotice}>
+          <Text style={styles.cachedNoticeText}>
+            Showing cached routes ({error ?? 'backend unreachable'}). Pull down to refresh.
+          </Text>
+        </View>
+      )}
 
       {/* Agency Filter Chips */}
       <View style={styles.filterSection}>
@@ -413,6 +439,29 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '800',
     color: '#065F46',
+  },
+  cachedBadge: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+  },
+  cachedDot: {
+    backgroundColor: '#D97706',
+  },
+  cachedBadgeText: {
+    color: '#92400E',
+  },
+  cachedNotice: {
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  cachedNoticeText: {
+    fontSize: 11.5,
+    fontWeight: '700',
+    color: '#92400E',
   },
   filterSection: {
     marginTop: 2,

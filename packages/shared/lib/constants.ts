@@ -47,6 +47,9 @@ export const API_BASE_URL: string = resolvedApi.baseUrl;
 export const SIM_BASE_URL: string = resolvedApi.baseUrl;
 export const IS_API_CONFIGURED: boolean = resolvedApi.configured;
 export const API_URL_SOURCE = resolvedApi.source;
+/** Optional operator admin token supplied via env for protected yara-core deployments (never hardcoded). */
+export const DEFAULT_ADMIN_TOKEN: string | undefined =
+  process.env.EXPO_PUBLIC_ADMIN_TOKEN?.trim() || undefined;
 
 export function apiUrl(path: string, baseUrl: string = API_BASE_URL): string {
   const normalized = path.startsWith('/') ? path : `/${path}`;

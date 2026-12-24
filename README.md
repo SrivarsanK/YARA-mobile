@@ -10,9 +10,8 @@ Companion unified Rust backend: [`SrivarsanK/SIH-inthack-2026`](https://github.c
 YARA-mobile/
 ├── packages/
 │   ├── shared/      # Canonical /api/v1 REST & SSE client, offline cache, UI badges/banners
-│   ├── user-app/    # Commuter map, route tracker, search, kiosk display, operator sandbox
-│   └── admin-app/   # Fleet telemetry, fault injection, scenario runner, GTFS inspector
-├── eas.json         # Expo EAS Build profiles (development, preview APK, production AAB)
+│   ├── user-app/    # Commuter app + app-local eas.json
+│   └── admin-app/   # Operator console + app-local eas.json
 └── .github/workflows/ci.yml
 ```
 
@@ -37,6 +36,17 @@ npm run user-app
 
 ## EAS Build Profiles
 
+Each app maintains its own `eas.json` beside its app manifest (`packages/user-app/eas.json` and `packages/admin-app/eas.json`). Enter the target app directory before running EAS:
+
+```bash
+cd packages/user-app
+eas build --profile preview --platform android
+
+# Or for the operator app:
+cd packages/admin-app
+eas build --profile preview --platform android
+```
+
 - `development`: Development client pointing at local `yara-core` (`http://localhost:8080`).
-- `preview`: Internal Android APK (`eas build --profile preview --platform android`).
-- `production`: Auto-incrementing store bundle (`eas build --profile production --platform all`).
+- `preview`: Internal Android APK (`buildType: apk`).
+- `production`: Auto-incrementing store bundle (`buildType: app-bundle`).

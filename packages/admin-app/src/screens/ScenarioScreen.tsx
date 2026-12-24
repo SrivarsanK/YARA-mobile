@@ -170,7 +170,7 @@ const SCENARIOS: ScenarioDefinition[] = [
         durationSec: 30,
         description: 'Spike occupancy to STANDING_ROOM; dwell scaling increases downstream buffer',
         endpoint: '/crowd-spike',
-        payload: { band: 'STANDING_ROOM_ONLY', duration_s: 30 } as CrowdSpikeRequest,
+        payload: { band: 'STANDING_ROOM', duration_s: 30 } as CrowdSpikeRequest,
         deltaSec: 0,
       },
     ],
@@ -288,13 +288,15 @@ export const ScenarioScreen: React.FC = () => {
   const toastAnim = useRef(new Animated.Value(0)).current;
   const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  // Engine control refs
+  // Engine control refs (runId fences stale continuations across Reset + restart)
   const engineStateRef = useRef<{
+    runId: number;
     status: ScenarioStatus;
     abortController: AbortController | null;
     pauseResolver: (() => void) | null;
     timerId: ReturnType<typeof setTimeout> | ReturnType<typeof setInterval> | null;
   }>({
+    runId: 0,
     status: 'idle',
     abortController: null,
     pauseResolver: null,
@@ -365,11 +367,11 @@ export const ScenarioScreen: React.FC = () => {
     []
   );
 
-  // Check health via canonical /health
+  // Check health via canonical /health with bounded deadline
   const checkHealth = useCallback(async () => {
     setHealth(prev => ({ ...prev, checking: true }));
     try {
-      const res = await getSystemHealth();
+      const res = await getSystemHealth(undefined, { timeoutMs: 4000 });
       setHealth({
         sim: res.subsystems.simulator.status === 'ok',
         kalman: res.subsystems.kalman.status === 'ok',
@@ -386,10 +388,10 @@ export const ScenarioScreen: React.FC = () => {
     }
   }, []);
 
-  // Fetch vehicles via canonical /api/v1/vehicles
+  // Fetch vehicles via canonical /api/v1/vehicles with bounded deadline
   const fetchVehicles = useCallback(async () => {
     try {
-      const data = await getVehicles();
+      const data = await getVehicles(undefined, { timeoutMs: 4000 });
       if (Array.isArray(data) && data.length > 0) {
         setVehicles(data);
         setVehicleList(data.map(v => v.vehicle_id));
@@ -418,9 +420,11 @@ export const ScenarioScreen: React.FC = () => {
   // Cleanup on unmount
   useEffect(() => {
     return () => {
+      engineStateRef.current.runId += 1;
       engineStateRef.current.status = 'aborted';
       if (engineStateRef.current.abortController) {
         engineStateRef.current.abortController.abort();
+        engineStateRef.current.abortController = null;
       }
       if (engineStateRef.current.timerId) {
         clearTimeout(engineStateRef.current.timerId as ReturnType<typeof setTimeout>);
@@ -440,60 +444,75 @@ export const ScenarioScreen: React.FC = () => {
 
   // ─── Engine Async Sequence Helper ──────────────────────────────────────────
 
-  const isEngineAborted = useCallback(() => (engineStateRef.current.status as ScenarioStatus) === 'aborted', []);
-  const isEnginePaused = useCallback(() => (engineStateRef.current.status as ScenarioStatus) === 'paused', []);
-  const isEngineRunning = useCallback(() => (engineStateRef.current.status as ScenarioStatus) === 'running', []);
+  const isRunActive = useCallback(
+    (runId: number) =>
+      engineStateRef.current.runId === runId &&
+      (engineStateRef.current.status as ScenarioStatus) !== 'aborted',
+    []
+  );
+  const isEnginePaused = useCallback(
+    () => (engineStateRef.current.status as ScenarioStatus) === 'paused',
+    []
+  );
+  const isEngineRunning = useCallback(
+    () => (engineStateRef.current.status as ScenarioStatus) === 'running',
+    []
+  );
 
   /**
    * Waits for `seconds`, decrementing stage countdown each second,
-   * while listening for pauses and aborts.
+   * while listening for pauses, aborts, and run-id changes.
    */
   const waitWithControl = useCallback(
-    async (seconds: number): Promise<boolean> => {
+    async (seconds: number, runId: number): Promise<boolean> => {
       let remaining = seconds;
       setStageCountdown(remaining);
 
       while (remaining > 0) {
-        // Check if aborted
-        if (isEngineAborted()) {
+        if (!isRunActive(runId)) {
           return false;
         }
 
-        // Check if paused -> await resume
         if (isEnginePaused()) {
           await new Promise<void>(resolve => {
             engineStateRef.current.pauseResolver = resolve;
           });
-          // After waking up, re-verify status
-          if (isEngineAborted()) {
+          if (!isRunActive(runId)) {
             return false;
           }
         }
 
-        // Wait 1 second
         await new Promise<void>(resolve => {
           const tid = setTimeout(resolve, 1000);
           engineStateRef.current.timerId = tid;
         });
 
+        if (!isRunActive(runId)) {
+          return false;
+        }
+
         remaining -= 1;
         setStageCountdown(Math.max(0, remaining));
       }
 
-      setStageCountdown(null);
-      return !isEngineAborted();
+      if (isRunActive(runId)) {
+        setStageCountdown(null);
+        return true;
+      }
+      return false;
     },
-    [isEngineAborted, isEnginePaused]
+    [isRunActive, isEnginePaused]
   );
 
   /**
-   * Dispatches a single canonical POST /api/v1/vehicles/{id}/fault call
+   * Dispatches a single canonical POST /api/v1/vehicles/{id}/fault call with AbortController + runId fencing
    */
   const executeInjectStage = useCallback(
     async (
       stage: ScenarioStage,
       targetId: string,
-      stageNum: number
+      stageNum: number,
+      runId: number
     ): Promise<boolean> => {
       let fault: FaultRequest;
       let historyType: 'delay' | 'gnss-dropout' | 'crowd-spike' = 'delay';
@@ -504,9 +523,11 @@ export const ScenarioScreen: React.FC = () => {
       } else if (stage.type === 'inject_crowd') {
         historyType = 'crowd-spike';
         const p = stage.payload as CrowdSpikeRequest | undefined;
+        const normalizedBand =
+          p?.band === 'STANDING_ROOM_ONLY' ? 'STANDING_ROOM' : (p?.band ?? 'STANDING_ROOM');
         fault = {
           kind: 'crowd_spike',
-          band: p?.band ?? 'STANDING_ROOM',
+          band: normalizedBand,
           duration_s: p?.duration_s ?? 30,
         };
       } else {
@@ -514,8 +535,17 @@ export const ScenarioScreen: React.FC = () => {
         fault = { kind: 'delay', seconds: p?.seconds ?? 300 };
       }
 
+      const controller = new AbortController();
+      engineStateRef.current.abortController = controller;
+
       try {
-        const responseData = await injectFault(targetId, fault);
+        const responseData = await injectFault(targetId, fault, undefined, undefined, {
+          signal: controller.signal,
+          timeoutMs: 8000,
+        });
+        if (!isRunActive(runId) || controller.signal.aborted) {
+          return false;
+        }
         addLog(
           `Stage ${stageNum}: ${stage.name}`,
           `HTTP 200 OK - ${stage.description}`,
@@ -532,7 +562,7 @@ export const ScenarioScreen: React.FC = () => {
         });
         return true;
       } catch (err: unknown) {
-        if (isEngineAborted()) {
+        if (!isRunActive(runId) || controller.signal.aborted) {
           return false;
         }
         const msg = err instanceof Error ? err.message : 'Request failed';
@@ -546,16 +576,21 @@ export const ScenarioScreen: React.FC = () => {
         );
         showToast(`Stage ${stageNum} failed: ${msg}`, 'error');
         return false;
+      } finally {
+        if (engineStateRef.current.abortController === controller) {
+          engineStateRef.current.abortController = null;
+        }
       }
     },
-    [addLog, addInjectEntry, isEngineAborted, showToast]
+    [addLog, addInjectEntry, isRunActive, showToast]
   );
 
   /**
-   * Executes multi-fault stress test concurrently via canonical fault endpoint
+   * Executes multi-fault stress test concurrently with AbortController, runId fencing,
+   * and per-request history recording for partially accepted faults.
    */
   const executeMultiInject = useCallback(
-    async (targetId: string, stageNum: number): Promise<boolean> => {
+    async (targetId: string, stageNum: number, runId: number): Promise<boolean> => {
       const faults: Array<{ type: 'delay' | 'gnss-dropout' | 'crowd-spike'; req: FaultRequest }> = [
         { type: 'delay', req: { kind: 'delay', seconds: 300 } },
         { type: 'gnss-dropout', req: { kind: 'gnss_dropout', duration_s: 15 } },
@@ -565,38 +600,65 @@ export const ScenarioScreen: React.FC = () => {
         },
       ];
 
-      const results = await Promise.allSettled(
-        faults.map(f => injectFault(targetId, f.req))
-      );
-      const succeeded = results.filter(r => r.status === 'fulfilled').length;
+      const controller = new AbortController();
+      engineStateRef.current.abortController = controller;
 
-      if (succeeded === faults.length) {
+      try {
+        const results = await Promise.allSettled(
+          faults.map(f =>
+            injectFault(targetId, f.req, undefined, undefined, {
+              signal: controller.signal,
+              timeoutMs: 8000,
+            })
+          )
+        );
+
+        if (!isRunActive(runId) || controller.signal.aborted) {
+          return false;
+        }
+
+        let succeeded = 0;
+        results.forEach((res, idx) => {
+          if (res.status === 'fulfilled') {
+            succeeded += 1;
+            addInjectEntry({
+              vehicleId: targetId,
+              type: faults[idx].type,
+              payload: faults[idx].req,
+              response: res.value.vehicle,
+            });
+          }
+        });
+
+        if (succeeded === faults.length) {
+          addLog(
+            `Stage ${stageNum}: Simultaneous Triple Fault`,
+            'HTTP 200 OK - Fired Delay (+300s), GNSS Dropout (15s), Crowd Spike (30s) concurrently',
+            'success',
+            300,
+            200,
+            stageNum
+          );
+          return true;
+        }
+
         addLog(
-          `Stage ${stageNum}: Simultaneous Triple Fault`,
-          'HTTP 200 OK - Fired Delay (+300s), GNSS Dropout (15s), Crowd Spike (30s) concurrently',
-          'success',
-          300,
-          200,
+          `Stage ${stageNum}: Triple Fault Failed`,
+          `Only ${succeeded}/${faults.length} fault calls succeeded`,
+          'error',
+          0,
+          'ERR',
           stageNum
         );
-        faults.forEach(f =>
-          addInjectEntry({ vehicleId: targetId, type: f.type, payload: f.req })
-        );
-        return true;
+        showToast(`Triple fault failed (${succeeded}/${faults.length} succeeded)`, 'error');
+        return false;
+      } finally {
+        if (engineStateRef.current.abortController === controller) {
+          engineStateRef.current.abortController = null;
+        }
       }
-
-      addLog(
-        `Stage ${stageNum}: Triple Fault Failed`,
-        `Only ${succeeded}/${faults.length} fault calls succeeded`,
-        'error',
-        0,
-        'ERR',
-        stageNum
-      );
-      showToast(`Triple fault failed (${succeeded}/${faults.length} succeeded)`, 'error');
-      return false;
     },
-    [addLog, addInjectEntry, showToast]
+    [addLog, addInjectEntry, isRunActive, showToast]
   );
 
   // ─── Main Scenario Runner ──────────────────────────────────────────────────
@@ -605,8 +667,15 @@ export const ScenarioScreen: React.FC = () => {
     const scenario = activeScenario;
     const targetVehicle = activeVehicleId;
 
-    setStatus('running');
+    // Cancel any leftover pending request and establish a fresh run identity
+    if (engineStateRef.current.abortController) {
+      engineStateRef.current.abortController.abort();
+      engineStateRef.current.abortController = null;
+    }
+    const runId = engineStateRef.current.runId + 1;
+    engineStateRef.current.runId = runId;
     engineStateRef.current.status = 'running';
+    setStatus('running');
 
     if (startIndex === 0) {
       addLog(
@@ -618,17 +687,16 @@ export const ScenarioScreen: React.FC = () => {
     }
 
     for (let i = startIndex; i < scenario.stages.length; i++) {
-      if (isEngineAborted()) {
-        break;
+      if (!isRunActive(runId)) {
+        return;
       }
 
-      // Check if paused between stages
       if (isEnginePaused()) {
         await new Promise<void>(resolve => {
           engineStateRef.current.pauseResolver = resolve;
         });
-        if (isEngineAborted()) {
-          break;
+        if (!isRunActive(runId)) {
+          return;
         }
       }
 
@@ -636,7 +704,6 @@ export const ScenarioScreen: React.FC = () => {
       const stage = scenario.stages[i];
       const stageNum = i + 1;
 
-      // Handle stage execution based on type
       if (stage.type === 'wait') {
         addLog(
           `Stage ${stageNum}/${scenario.stages.length}: ${stage.name}`,
@@ -647,21 +714,35 @@ export const ScenarioScreen: React.FC = () => {
           stageNum
         );
 
-        const waitOk = await waitWithControl(stage.durationSec ?? 5);
+        const waitOk = await waitWithControl(stage.durationSec ?? 5, runId);
         if (!waitOk) {
-          break;
+          return;
         }
       } else if (stage.type === 'inject_multi') {
-        const ok = await executeMultiInject(targetVehicle, stageNum);
-        if (!ok) break;
+        const ok = await executeMultiInject(targetVehicle, stageNum, runId);
+        if (!ok) {
+          if (isRunActive(runId)) {
+            engineStateRef.current.status = 'error';
+            setStatus('error');
+            setStageCountdown(null);
+          }
+          return;
+        }
       } else {
-        const ok = await executeInjectStage(stage, targetVehicle, stageNum);
-        if (!ok) break;
+        const ok = await executeInjectStage(stage, targetVehicle, stageNum, runId);
+        if (!ok) {
+          if (isRunActive(runId)) {
+            engineStateRef.current.status = 'error';
+            setStatus('error');
+            setStageCountdown(null);
+          }
+          return;
+        }
       }
     }
 
-    // Completion or abort handling
-    if (isEngineRunning()) {
+    // Completion handling (strictly fenced to this runId)
+    if (isRunActive(runId) && isEngineRunning()) {
       setStatus('completed');
       engineStateRef.current.status = 'completed';
       setStageCountdown(null);
@@ -690,7 +771,7 @@ export const ScenarioScreen: React.FC = () => {
       addLog('Scenario Resumed', `Continuing stage ${currentStageIdx + 1}`, 'info');
     } else {
       // Start fresh
-      runScenario(0);
+      void runScenario(0);
     }
   };
 
@@ -704,10 +785,12 @@ export const ScenarioScreen: React.FC = () => {
   };
 
   const handleReset = async () => {
-    // Abort engine
+    // Fence any active run and abort in-flight stage request
+    engineStateRef.current.runId += 1;
     engineStateRef.current.status = 'aborted';
     if (engineStateRef.current.abortController) {
       engineStateRef.current.abortController.abort();
+      engineStateRef.current.abortController = null;
     }
     if (engineStateRef.current.pauseResolver) {
       engineStateRef.current.pauseResolver();
@@ -722,9 +805,9 @@ export const ScenarioScreen: React.FC = () => {
     setCurrentStageIdx(0);
     setStageCountdown(null);
 
-    // Call canonical yara-core reset
+    // Call canonical yara-core reset with bounded deadline
     try {
-      await resetPipeline();
+      await resetPipeline(undefined, undefined, { timeoutMs: 6000 });
       addLog('Pipeline & Scenario Reset', 'yara-core restored to baseline state', 'success');
       showToast('Scenario & Pipeline Reset', 'success');
     } catch (err) {

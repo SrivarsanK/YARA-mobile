@@ -74,7 +74,7 @@ export const AdminScreen: React.FC = () => {
   const refreshHealth = useCallback(async () => {
     setHealthChecking(true);
     try {
-      const res = await getSystemHealth();
+      const res = await getSystemHealth(undefined, { timeoutMs: 5000 });
       setHealth(res);
       setHealthError(null);
     } catch (err) {
@@ -92,7 +92,7 @@ export const AdminScreen: React.FC = () => {
   const handleInjectDelay = async (seconds: number = 300) => {
     setIsInjecting(true);
     try {
-      await injectDelay(selectedVehicle, { seconds });
+      await injectDelay(selectedVehicle, { seconds }, undefined, undefined, { timeoutMs: 6000 });
       showToast(
         `Injected +${Math.round(seconds / 60)} min delay on ${selectedVehicle}`,
         true
@@ -108,7 +108,7 @@ export const AdminScreen: React.FC = () => {
   const handleInjectDropout = async (duration_s: number = 15) => {
     setIsInjecting(true);
     try {
-      await injectDropout(selectedVehicle, { duration_s });
+      await injectDropout(selectedVehicle, { duration_s }, undefined, undefined, { timeoutMs: 6000 });
       showToast(`GNSS dropout (${duration_s}s) active on ${selectedVehicle}`, true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Request failed';
@@ -124,7 +124,7 @@ export const AdminScreen: React.FC = () => {
   ) => {
     setIsInjecting(true);
     try {
-      await injectCrowdSpike(selectedVehicle, { band, duration_s });
+      await injectCrowdSpike(selectedVehicle, { band, duration_s }, undefined, undefined, { timeoutMs: 6000 });
       showToast(`Crowd spike (${band}) injected on ${selectedVehicle}`, true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Request failed';
@@ -137,7 +137,7 @@ export const AdminScreen: React.FC = () => {
   const handleReset = async () => {
     setIsInjecting(true);
     try {
-      await resetPipeline();
+      await resetPipeline(undefined, undefined, { timeoutMs: 6000 });
       showToast('Pipeline reset to baseline schedule', true);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Reset failed';
@@ -152,10 +152,23 @@ export const AdminScreen: React.FC = () => {
   const dbStatus = health?.subsystems.database.status ?? 'unreachable';
   const dbStatusColor =
     dbStatus === 'connected' ? '#16A34A' : dbStatus === 'disabled' ? '#F59E0B' : '#DC2626';
-  const delhiStatus = health?.subsystems.delhi_otd.configured
-    ? `${health.subsystems.delhi_otd.vehicles} live`
-    : 'unconfigured';
-  const delhiDotColor = health?.subsystems.delhi_otd.configured ? '#16A34A' : '#F59E0B';
+  const delhiSub = health?.subsystems.delhi_otd;
+  const delhiHealthy =
+    Boolean(delhiSub?.configured) && delhiSub?.status === 'ok' && !delhiSub?.error;
+  const delhiStatus = !delhiSub
+    ? 'offline'
+    : !delhiSub.configured
+    ? 'unconfigured'
+    : delhiHealthy
+    ? `${delhiSub.vehicles} live`
+    : 'degraded';
+  const delhiDotColor = !delhiSub
+    ? '#DC2626'
+    : !delhiSub.configured
+    ? '#F59E0B'
+    : delhiHealthy
+    ? '#16A34A'
+    : '#DC2626';
 
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>

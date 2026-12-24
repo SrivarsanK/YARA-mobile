@@ -139,10 +139,26 @@ export const InjectScreen: React.FC = () => {
     setEventLogs(prev => [newEntry, ...prev].slice(0, 30));
   }, []);
 
-  // Fetch vehicles via canonical /api/v1/vehicles
+  // Track mounted/unmounted request cancellation
+  const mountedControllerRef = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    mountedControllerRef.current = controller;
+    return () => {
+      controller.abort();
+      if (toastTimeoutRef.current) {
+        clearTimeout(toastTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  // Fetch vehicles via canonical /api/v1/vehicles with bounded deadline
   const fetchVehicles = useCallback(async () => {
     try {
-      const data = await getVehicles();
+      const data = await getVehicles(undefined, {
+        signal: mountedControllerRef.current?.signal,
+        timeoutMs: 4000,
+      });
       if (Array.isArray(data) && data.length > 0) {
         setVehicles(data);
         const ids = data.map(v => v.vehicle_id);
@@ -155,16 +171,19 @@ export const InjectScreen: React.FC = () => {
         return;
       }
     } catch {
-      // Backend unreachable
+      // Backend unreachable or aborted
     }
     setVehicleList(DEFAULT_VEHICLE_IDS);
   }, [activeVehicleId, selectedVehicleId, setSelectedVehicleId, setVehicles]);
 
-  // Check pipeline health via canonical /health
+  // Check pipeline health via canonical /health with bounded deadline
   const checkHealth = useCallback(async () => {
     setHealth(prev => ({ ...prev, checking: true }));
     try {
-      const res = await getSystemHealth();
+      const res = await getSystemHealth(undefined, {
+        signal: mountedControllerRef.current?.signal,
+        timeoutMs: 4000,
+      });
       setHealth({
         sim: res.subsystems.simulator.status === 'ok',
         kalman: res.subsystems.kalman.status === 'ok',
@@ -204,7 +223,7 @@ export const InjectScreen: React.FC = () => {
     setRefreshing(false);
   };
 
-  // Perform canonical fault injection call — never fakes success on failure
+  // Perform canonical fault injection call with bounded deadline — never fakes success on failure
   const performInject = async (
     actionName: string,
     fault: FaultRequest,
@@ -214,7 +233,10 @@ export const InjectScreen: React.FC = () => {
   ) => {
     setLoadingAction(actionName);
     try {
-      const responseData = await injectFault(activeVehicleId, fault);
+      const responseData = await injectFault(activeVehicleId, fault, undefined, undefined, {
+        signal: mountedControllerRef.current?.signal,
+        timeoutMs: 6000,
+      });
       showToast(toastMessage, 'success');
       addLocalEvent(`${actionName} applied on ${activeVehicleId}`, deltaSec);
       addInjectEntry({
@@ -267,7 +289,10 @@ export const InjectScreen: React.FC = () => {
   const handleResetSimulation = async () => {
     setLoadingAction('Reset');
     try {
-      await resetPipeline();
+      await resetPipeline(undefined, undefined, {
+        signal: mountedControllerRef.current?.signal,
+        timeoutMs: 6000,
+      });
       showToast('Pipeline reset to baseline', 'success');
       addLocalEvent('Pipeline reset to baseline state', 0);
       await fetchVehicles();

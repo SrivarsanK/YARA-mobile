@@ -26,31 +26,44 @@ const memoryAdapter: StorageAdapter = {
   },
 };
 
+export function createBrowserStorageAdapter(
+  storage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
+): StorageAdapter {
+  const localMemory = new Map<string, string>();
+
+  return {
+    async getItem(key) {
+      if (localMemory.has(key)) {
+        return localMemory.get(key) ?? null;
+      }
+      try {
+        return storage.getItem(key);
+      } catch {
+        return null;
+      }
+    },
+    async setItem(key, value) {
+      try {
+        storage.setItem(key, value);
+        localMemory.delete(key);
+      } catch {
+        localMemory.set(key, value);
+      }
+    },
+    async removeItem(key) {
+      localMemory.delete(key);
+      try {
+        storage.removeItem(key);
+      } catch {
+        // ignore storage errors on removal
+      }
+    },
+  };
+}
+
 function resolveDefaultAdapter(): StorageAdapter {
   if (typeof window !== 'undefined' && typeof window.localStorage !== 'undefined') {
-    return {
-      async getItem(key) {
-        try {
-          return window.localStorage.getItem(key);
-        } catch {
-          return memoryStore.get(key) ?? null;
-        }
-      },
-      async setItem(key, value) {
-        try {
-          window.localStorage.setItem(key, value);
-        } catch {
-          memoryStore.set(key, value);
-        }
-      },
-      async removeItem(key) {
-        try {
-          window.localStorage.removeItem(key);
-        } catch {
-          memoryStore.delete(key);
-        }
-      },
-    };
+    return createBrowserStorageAdapter(window.localStorage);
   }
 
   try {

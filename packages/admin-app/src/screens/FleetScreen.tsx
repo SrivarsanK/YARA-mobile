@@ -332,30 +332,73 @@ export const FleetScreen: React.FC = () => {
     }
   }, [selectedVehicleId, activeVehicleId]);
 
-  // Fetch vehicles list from canonical yara-core /api/v1/vehicles endpoint
-  const fetchVehicles = useCallback(async () => {
-    try {
-      const data = await getVehicles();
-      if (Array.isArray(data) && data.length > 0) {
-        setVehicles(data);
-        setContextVehicles(data);
-        setIsLive(true);
-        setLastUpdated(new Date());
+  // Active poll cancellation & overlap guard
+  const pollControllerRef = useRef<AbortController | null>(null);
+  const pollInFlightRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
+
+  // Fetch vehicles list from canonical yara-core /api/v1/vehicles endpoint with 2.5s deadline
+  const fetchVehicles = useCallback(
+    async (force = false) => {
+      if (pollInFlightRef.current && !force) {
         return;
       }
-    } catch {
-      // Backend unreachable; show offline status honestly
-    }
+      if (pollControllerRef.current) {
+        pollControllerRef.current.abort();
+      }
+      const controller = new AbortController();
+      pollControllerRef.current = controller;
+      pollInFlightRef.current = true;
 
-    setIsLive(false);
-    setLastUpdated(new Date());
-  }, [setContextVehicles]);
+      try {
+        const data = await getVehicles(undefined, {
+          signal: controller.signal,
+          timeoutMs: 2500,
+        });
+        if (!mountedRef.current || controller.signal.aborted) {
+          return;
+        }
+        if (Array.isArray(data) && data.length > 0) {
+          setVehicles(data);
+          setContextVehicles(data);
+          setIsLive(true);
+          setLastUpdated(new Date());
+          return;
+        }
+        setIsLive(false);
+        setLastUpdated(new Date());
+      } catch {
+        if (!mountedRef.current || (controller.signal.aborted && pollControllerRef.current !== controller)) {
+          return;
+        }
+        // Backend unreachable or timed out; show offline status honestly
+        setIsLive(false);
+        setLastUpdated(new Date());
+      } finally {
+        if (pollControllerRef.current === controller) {
+          pollInFlightRef.current = false;
+        }
+      }
+    },
+    [setContextVehicles]
+  );
 
-  // Initial fetch and 2000ms polling interval
+  // Initial fetch and 2000ms polling interval with cleanup cancellation
   useEffect(() => {
-    fetchVehicles();
-    const interval = setInterval(fetchVehicles, 2000);
-    return () => clearInterval(interval);
+    mountedRef.current = true;
+    void fetchVehicles();
+    const interval = setInterval(() => {
+      void fetchVehicles(false);
+    }, 2000);
+    return () => {
+      mountedRef.current = false;
+      clearInterval(interval);
+      if (pollControllerRef.current) {
+        pollControllerRef.current.abort();
+        pollControllerRef.current = null;
+      }
+      pollInFlightRef.current = false;
+    };
   }, [fetchVehicles]);
 
   // Synchronize local countdown timers whenever vehicle telemetry refreshes
@@ -395,7 +438,7 @@ export const FleetScreen: React.FC = () => {
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await fetchVehicles();
+    await fetchVehicles(true);
     setRefreshing(false);
   };
 
@@ -514,7 +557,7 @@ export const FleetScreen: React.FC = () => {
           </View>
           <TouchableOpacity
             style={styles.refreshBtn}
-            onPress={fetchVehicles}
+            onPress={() => void fetchVehicles(true)}
             disabled={loading}
             activeOpacity={0.7}
           >

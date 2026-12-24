@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { resolveApiUrl, apiUrl } from '../lib/constants';
 import {
   CACHE_KEYS,
+  createBrowserStorageAdapter,
   loadCachedValue,
   saveCachedValue,
   clearCachedValue,
@@ -10,6 +11,7 @@ import {
 import {
   getSystemHealth,
   getVehicles,
+  getRoutes,
   injectFault,
   injectDelay,
   resetPipeline,
@@ -34,7 +36,7 @@ describe('constants & env resolution', () => {
   });
 
   it('never falls back to a hardcoded private LAN IP when unset', () => {
-    const res = resolveApiUrl(undefined, {
+    const res = resolveApiUrl('', {
       protocol: 'https:',
       hostname: 'yara-web.vercel.app',
       port: '',
@@ -88,6 +90,24 @@ describe('offlineCache', () => {
 
     await clearCachedValue(CACHE_KEYS.TRANSIT_SNAPSHOT);
     expect(await loadCachedValue(CACHE_KEYS.TRANSIT_SNAPSHOT)).toBeNull();
+  });
+
+  it('reads back memory fallback values when localStorage.setItem throws', async () => {
+    const backing = new Map<string, string>([['k', 'stale']]);
+    const flakyStorage: Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> = {
+      getItem: (k) => backing.get(k) ?? null,
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      removeItem: (k) => {
+        backing.delete(k);
+      },
+    };
+    const adapter = createBrowserStorageAdapter(flakyStorage);
+    await adapter.setItem('k', 'fresh-in-memory');
+    expect(await adapter.getItem('k')).toBe('fresh-in-memory');
+    await adapter.removeItem('k');
+    expect(await adapter.getItem('k')).toBeNull();
   });
 });
 
@@ -228,6 +248,46 @@ describe('canonical yara-core /api/v1/* contract client', () => {
     );
 
     await expect(getSystemHealth(BASE)).rejects.toBeInstanceOf(YaraApiError);
+  });
+
+  it('honors AbortSignal cancellation and preserves search pagination metadata', async () => {
+    const controller = new AbortController();
+    controller.abort(new Error('cancelled-by-reset'));
+
+    const fetchMock = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+      if (init?.signal?.aborted) {
+        return Promise.reject(new Error('Aborted'));
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          routes: [{ route_id: 'R1' }],
+          total: 25,
+          page: 2,
+          limit: 20,
+          pages: 2,
+          source: 'gtfs_static',
+          data_source: 'schedule_interpolated',
+        }),
+      });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      injectFault('BUS-001', { kind: 'delay', seconds: 300 }, undefined, BASE, {
+        signal: controller.signal,
+      })
+    ).rejects.toThrow(/Aborted/);
+
+    const paged = await getRoutes(2, 20, '101', BASE);
+    expect(paged.total).toBe(25);
+    expect(paged.page).toBe(2);
+    expect(paged.totalPages).toBe(2);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      `${BASE}/api/v1/routes?page=2&limit=20&q=101`,
+      expect.objectContaining({ signal: expect.any(AbortSignal) })
+    );
   });
 });
 

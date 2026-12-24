@@ -24,20 +24,12 @@ interface LiveMapHeaderProps {
 
 export const LiveMapHeader: React.FC<LiveMapHeaderProps> = ({
   selectedAgency,
-  isConnected,
   isOfflineCached = false,
   isMockFallback = false,
-  dataSource = 'schedule_interpolated',
+  dataSource = 'simulated_kalman',
   onOpenAgencySelector,
   onSearchPress,
 }) => {
-  const effectiveSource: DataSource =
-    selectedAgency.city.toLowerCase().includes('delhi')
-      ? dataSource
-      : isConnected
-      ? 'schedule_interpolated'
-      : dataSource;
-
   return (
     <View style={styles.container}>
       <View style={styles.topRow}>
@@ -47,8 +39,8 @@ export const LiveMapHeader: React.FC<LiveMapHeaderProps> = ({
 
         <View style={styles.rightActions}>
           <DataSourceBadge
-            dataSource={effectiveSource}
-            isOfflineCached={!isConnected && (isOfflineCached || isMockFallback)}
+            dataSource={dataSource}
+            isOfflineCached={isOfflineCached || isMockFallback}
           />
 
           <TouchableOpacity

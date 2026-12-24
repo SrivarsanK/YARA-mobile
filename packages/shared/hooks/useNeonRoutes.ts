@@ -1,5 +1,5 @@
 // packages/shared/hooks/useNeonRoutes.ts
-// Consumes canonical /api/v1/routes & /api/v1/stops/* endpoints with honest offline caching.
+// Consumes canonical /api/v1/routes & /api/v1/stops/* endpoints with location-scoped offline caching.
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import type { NeonRoute, NeonStop, BusArrival } from '../lib/types';
@@ -15,6 +15,29 @@ import { CACHE_KEYS, loadCachedValue, saveCachedValue } from '../lib/offlineCach
 
 export type NearbyStopItem = NeonStop & { buses?: BusArrival[] };
 
+export interface CachedRoutesPage {
+  routes: NeonRoute[];
+  total: number;
+  page: number;
+  totalPages: number;
+}
+
+export interface CachedNearbyEntry {
+  latKey: string;
+  lonKey: string;
+  limit: number;
+  stops: NearbyStopItem[];
+}
+
+export function nearbyLocationKey(lat: number, lon: number): { latKey: string; lonKey: string } {
+  return {
+    latKey: lat.toFixed(3),
+    lonKey: lon.toFixed(3),
+  };
+}
+
+export type NearbyLookupStatus = 'idle' | 'loading' | 'success' | 'cached' | 'error';
+
 export interface UseNeonRoutesResult {
   routes: NeonRoute[];
   totalRoutes: number;
@@ -28,6 +51,7 @@ export interface UseNeonRoutesResult {
   stopSearchResults: NeonStop[];
   nearbyStops: NearbyStopItem[];
   nearbyLoading: boolean;
+  nearbyStatus: NearbyLookupStatus;
   stopsCache: Record<string, NeonStop[]>;
   fetchRoutes: (page?: number, limit?: number) => Promise<void>;
   fetchStopsForRoute: (routeId: string, direction?: number) => Promise<NeonStop[]>;
@@ -48,6 +72,7 @@ export function useNeonRoutes(): UseNeonRoutesResult {
   const [stopSearchResults, setStopSearchResults] = useState<NeonStop[]>([]);
   const [nearbyStops, setNearbyStops] = useState<NearbyStopItem[]>([]);
   const [nearbyLoading, setNearbyLoading] = useState(false);
+  const [nearbyStatus, setNearbyStatus] = useState<NearbyLookupStatus>('idle');
 
   const stopsCache = useRef<Record<string, NeonStop[]>>({});
 
@@ -65,16 +90,37 @@ export function useNeonRoutes(): UseNeonRoutesResult {
       setTotalPages(data.totalPages);
       setIsOfflineCached(false);
       if (page === 1) {
-        void saveCachedValue(CACHE_KEYS.ROUTES_LIST, data.routes);
+        const cachePayload: CachedRoutesPage = {
+          routes: data.routes,
+          total: data.total,
+          page: data.page,
+          totalPages: data.totalPages,
+        };
+        void saveCachedValue(CACHE_KEYS.ROUTES_LIST, cachePayload);
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to fetch routes';
       setError(message);
-      const cached = await loadCachedValue<NeonRoute[]>(CACHE_KEYS.ROUTES_LIST);
-      if (cached && cached.value.length > 0) {
-        setRoutes(cached.value);
-        setTotalRoutes(cached.value.length);
-        setIsOfflineCached(true);
+      // Preserve existing loaded routes & pagination when a later-page fetch fails.
+      if (page === 1) {
+        const cached = await loadCachedValue<CachedRoutesPage | NeonRoute[]>(CACHE_KEYS.ROUTES_LIST);
+        if (cached) {
+          if (Array.isArray(cached.value)) {
+            if (cached.value.length > 0) {
+              setRoutes(cached.value);
+              setTotalRoutes(cached.value.length);
+              setCurrentPage(1);
+              setTotalPages(1);
+              setIsOfflineCached(true);
+            }
+          } else if (Array.isArray(cached.value.routes) && cached.value.routes.length > 0) {
+            setRoutes(cached.value.routes);
+            setTotalRoutes(cached.value.total ?? cached.value.routes.length);
+            setCurrentPage(cached.value.page ?? 1);
+            setTotalPages(cached.value.totalPages ?? 1);
+            setIsOfflineCached(true);
+          }
+        }
       }
     } finally {
       setIsLoading(false);
@@ -136,20 +182,33 @@ export function useNeonRoutes(): UseNeonRoutesResult {
   const fetchNearbyStops = useCallback(
     async (lat: number, lon: number, limit: number = 5): Promise<NearbyStopItem[]> => {
       setNearbyLoading(true);
+      setNearbyStatus('loading');
+      const { latKey, lonKey } = nearbyLocationKey(lat, lon);
       try {
         const stops = await apiGetNearbyStops(lat, lon, limit);
         setNearbyStops(stops);
+        setNearbyStatus('success');
         setError(null);
-        void saveCachedValue(CACHE_KEYS.NEARBY_STOPS, stops);
+        const cachePayload: CachedNearbyEntry = { latKey, lonKey, limit, stops };
+        void saveCachedValue(CACHE_KEYS.NEARBY_STOPS, cachePayload);
         return stops;
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Failed to fetch nearby stops');
-        const cached = await loadCachedValue<NearbyStopItem[]>(CACHE_KEYS.NEARBY_STOPS);
-        if (cached) {
-          setNearbyStops(cached.value);
-          return cached.value;
+        const cached = await loadCachedValue<CachedNearbyEntry>(CACHE_KEYS.NEARBY_STOPS);
+        if (
+          cached &&
+          cached.value &&
+          !Array.isArray(cached.value) &&
+          cached.value.latKey === latKey &&
+          cached.value.lonKey === lonKey &&
+          cached.value.limit === limit
+        ) {
+          setNearbyStops(cached.value.stops);
+          setNearbyStatus('cached');
+          return cached.value.stops;
         }
         setNearbyStops([]);
+        setNearbyStatus('error');
         return [];
       } finally {
         setNearbyLoading(false);
@@ -175,6 +234,7 @@ export function useNeonRoutes(): UseNeonRoutesResult {
     stopSearchResults,
     nearbyStops,
     nearbyLoading,
+    nearbyStatus,
     stopsCache: stopsCache.current,
     fetchRoutes,
     fetchStopsForRoute,

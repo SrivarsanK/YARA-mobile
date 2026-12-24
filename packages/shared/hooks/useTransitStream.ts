@@ -1,5 +1,6 @@
 // packages/shared/hooks/useTransitStream.ts
 // Connects to yara-core GET /api/v1/stream with AsyncStorage offline cache and honest degraded status.
+// Keeps displayed-snapshot freshness (isOfflineCached) strictly separate from SSE transport open state.
 
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Platform } from 'react-native';
@@ -62,13 +63,16 @@ export function useTransitStream(): UseTransitStreamResult {
   const esRef = useRef<EventSource | NativeEventSourceInstance | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptsRef = useRef<number>(0);
+  const hasLiveMessageRef = useRef<boolean>(false);
+  const hasDataRef = useRef<boolean>(false);
 
-  // Hydrate last known snapshot from offline cache immediately
+  // Hydrate last known snapshot from offline cache immediately; skip all metadata if a live frame arrived first
   useEffect(() => {
     let active = true;
     loadCachedValue<TransitSnapshot>(CACHE_KEYS.TRANSIT_SNAPSHOT).then((cached) => {
-      if (active && cached) {
-        setData((prev) => prev ?? cached.value);
+      if (active && cached && !hasLiveMessageRef.current) {
+        hasDataRef.current = true;
+        setData(cached.value);
         setLastCachedAt(cached.cachedAt);
         setIsOfflineCached(true);
       }
@@ -76,6 +80,13 @@ export function useTransitStream(): UseTransitStreamResult {
     return () => {
       active = false;
     };
+  }, []);
+
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
   }, []);
 
   const closeCurrent = useCallback(() => {
@@ -91,6 +102,7 @@ export function useTransitStream(): UseTransitStreamResult {
   }, []);
 
   const connectSSE = useCallback(() => {
+    clearReconnectTimer();
     closeCurrent();
 
     if (!IS_API_CONFIGURED || !API_BASE_URL) {
@@ -104,6 +116,8 @@ export function useTransitStream(): UseTransitStreamResult {
     const handleSnapshot = (raw: string) => {
       try {
         const parsed = JSON.parse(raw) as TransitSnapshot;
+        hasLiveMessageRef.current = true;
+        hasDataRef.current = true;
         setData(parsed);
         setIsConnected(true);
         setIsOfflineCached(false);
@@ -118,13 +132,24 @@ export function useTransitStream(): UseTransitStreamResult {
       }
     };
 
+    const handleStreamOpen = () => {
+      reconnectAttemptsRef.current = 0;
+      setReconnectAttempts(0);
+      setIsConnected(true);
+      setError(null);
+      // Do NOT clear isOfflineCached here: only a fresh validated snapshot promotes displayed data to live.
+    };
+
     const handleConnectionFailure = (errMsg: string) => {
       setIsConnected(false);
       closeCurrent();
+      clearReconnectTimer();
 
-      if (reconnectTimerRef.current) {
-        clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
+      // Mark retained non-null snapshot as offline/stale immediately upon disconnect; never mark null data cached.
+      if (hasDataRef.current) {
+        setIsOfflineCached(true);
+      } else {
+        setIsOfflineCached(false);
       }
 
       if (reconnectAttemptsRef.current < SSE_MAX_RECONNECT_ATTEMPTS) {
@@ -134,7 +159,6 @@ export function useTransitStream(): UseTransitStreamResult {
         reconnectTimerRef.current = setTimeout(connectSSE, SSE_RECONNECT_DELAY_MS);
       } else {
         setError(errMsg);
-        setIsOfflineCached(true);
       }
     };
 
@@ -147,13 +171,7 @@ export function useTransitStream(): UseTransitStreamResult {
         const es = new window.EventSource(streamUrl);
         esRef.current = es;
 
-        es.onopen = () => {
-          reconnectAttemptsRef.current = 0;
-          setReconnectAttempts(0);
-          setIsConnected(true);
-          setIsOfflineCached(false);
-          setError(null);
-        };
+        es.onopen = handleStreamOpen;
 
         es.onmessage = (event: MessageEvent) => {
           if (typeof event.data === 'string' && event.data) {
@@ -174,13 +192,7 @@ export function useTransitStream(): UseTransitStreamResult {
         const es = new NativeEventSource(streamUrl);
         esRef.current = es;
 
-        es.addEventListener('open', () => {
-          reconnectAttemptsRef.current = 0;
-          setReconnectAttempts(0);
-          setIsConnected(true);
-          setIsOfflineCached(false);
-          setError(null);
-        });
+        es.addEventListener('open', handleStreamOpen);
 
         es.addEventListener('message', (event) => {
           if (event.type === 'message' && typeof event.data === 'string' && event.data) {
@@ -195,26 +207,24 @@ export function useTransitStream(): UseTransitStreamResult {
     } catch {
       handleConnectionFailure('Failed to open SSE stream to yara-core.');
     }
-  }, [closeCurrent]);
+  }, [clearReconnectTimer, closeCurrent]);
 
   const reconnect = useCallback(() => {
+    clearReconnectTimer();
     reconnectAttemptsRef.current = 0;
     setReconnectAttempts(0);
     setError(null);
     connectSSE();
-  }, [connectSSE]);
+  }, [clearReconnectTimer, connectSSE]);
 
   useEffect(() => {
     connectSSE();
 
     return () => {
       closeCurrent();
-      if (reconnectTimerRef.current) {
-        clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
-      }
+      clearReconnectTimer();
     };
-  }, [connectSSE, closeCurrent]);
+  }, [connectSSE, closeCurrent, clearReconnectTimer]);
 
   const dataSource: DataSource =
     data?.meta?.data_source ??
@@ -224,10 +234,10 @@ export function useTransitStream(): UseTransitStreamResult {
   return {
     data,
     isConnected,
-    isDegraded: !isConnected,
+    isDegraded: !isConnected || isOfflineCached || Boolean(error),
     isConfigured: IS_API_CONFIGURED,
     isOfflineCached,
-    isMockFallback: !isConnected && isOfflineCached,
+    isMockFallback: isOfflineCached,
     dataSource,
     lastCachedAt,
     error,
