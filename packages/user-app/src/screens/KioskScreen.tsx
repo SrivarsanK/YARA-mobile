@@ -255,10 +255,10 @@ export const KioskScreen: React.FC = () => {
                   <ActivityIndicator size="large" color="#F7A501" />
                 )}
                 <Text style={styles.loadingTitle}>
-                  {isConnected
-                    ? 'Connected · Awaiting First Telemetry Snapshot...'
-                    : isReconnecting
+                  {isReconnecting
                     ? 'Connecting to Yara Transit Stream...'
+                    : isConnected
+                    ? 'Connected · Awaiting First Telemetry Snapshot...'
                     : 'Disconnected from Yara Transit Stream'}
                 </Text>
                 <Text style={styles.loadingSubtitle}>

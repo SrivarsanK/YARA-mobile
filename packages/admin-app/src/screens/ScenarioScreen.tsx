@@ -35,6 +35,7 @@ import {
   getVehicles,
   injectFault,
   resetPipeline,
+  YaraApiError,
   colors,
   typography,
 } from '@yara/shared';
@@ -606,11 +607,11 @@ export const ScenarioScreen: React.FC = () => {
       try {
         let confirmed = 0;
         let rejected = 0;
-        let abortedCount = 0;
+        let unconfirmed = 0;
         const attemptedLabels = faults.map(f => f.type);
 
-        // Track every dispatched fault outcome individually so Reset interruption never loses
-        // visibility into confirmed, rejected, or unconfirmed (aborted) mutations.
+        // Distinguish explicit backend HTTP rejections (YaraApiError) from transport/timeout/abort/decode
+        // errors whose server-side mutation outcome is unknown (unconfirmed).
         await Promise.allSettled(
           faults.map(f =>
             injectFault(targetId, f.req, undefined, undefined, {
@@ -628,10 +629,10 @@ export const ScenarioScreen: React.FC = () => {
                 return responseData;
               })
               .catch((err: unknown) => {
-                if (controller.signal.aborted) {
-                  abortedCount += 1;
-                } else {
+                if (err instanceof YaraApiError) {
                   rejected += 1;
+                } else {
+                  unconfirmed += 1;
                 }
                 throw err;
               })
@@ -641,7 +642,7 @@ export const ScenarioScreen: React.FC = () => {
         if (!isRunActive(runId) || controller.signal.aborted) {
           addLog(
             `Stage ${stageNum}: Triple Fault Interrupted (Run #${runId})`,
-            `Target ${targetId} [${attemptedLabels.join(', ')}] - confirmed: ${confirmed}, rejected: ${rejected}, unconfirmed/aborted: ${abortedCount}`,
+            `Target ${targetId} [${attemptedLabels.join(', ')}] - confirmed: ${confirmed}, rejected: ${rejected}, unconfirmed: ${unconfirmed}`,
             'warning',
             0,
             'ABORT',
@@ -664,7 +665,7 @@ export const ScenarioScreen: React.FC = () => {
 
         addLog(
           `Stage ${stageNum}: Triple Fault Failed (Run #${runId})`,
-          `Target ${targetId} - confirmed: ${confirmed}/${faults.length}, rejected: ${rejected}, unconfirmed: ${abortedCount}`,
+          `Target ${targetId} - confirmed: ${confirmed}/${faults.length}, rejected: ${rejected}, unconfirmed: ${unconfirmed}`,
           'error',
           0,
           'ERR',

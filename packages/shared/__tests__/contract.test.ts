@@ -21,6 +21,7 @@ import {
   YaraApiError,
 } from '../services/api';
 import { getDataSourceDisplay } from '../lib/dataSource';
+import { isValidTransitSnapshot } from '../lib/snapshot';
 
 describe('constants & env resolution', () => {
   it('ALWAYS prefers EXPO_PUBLIC_API_URL before browser window.location.hostname', () => {
@@ -111,11 +112,18 @@ describe('offlineCache', () => {
     expect(await adapter.getItem('k')).toBeNull();
   });
 
-  it('scopes cache keys by backend deployment URL to isolate persisted data', () => {
+  it('scopes cache keys by backend deployment URL while preserving path case', () => {
     const prodKey = scopedCacheKey(CACHE_KEYS.TRANSIT_SNAPSHOT, 'https://yara-prod.onrender.com/');
     const stagingKey = scopedCacheKey(CACHE_KEYS.TRANSIT_SNAPSHOT, 'https://yara-staging.onrender.com');
     expect(prodKey).not.toBe(stagingKey);
     expect(prodKey).toBe(scopedCacheKey(CACHE_KEYS.TRANSIT_SNAPSHOT, 'HTTPS://YARA-PROD.ONRENDER.COM'));
+
+    const tenantUpper = scopedCacheKey(CACHE_KEYS.TRANSIT_SNAPSHOT, 'https://yara.example.com/TenantA/');
+    const tenantLower = scopedCacheKey(CACHE_KEYS.TRANSIT_SNAPSHOT, 'https://yara.example.com/tenanta');
+    expect(tenantUpper).not.toBe(tenantLower);
+    expect(tenantUpper).toBe(
+      scopedCacheKey(CACHE_KEYS.TRANSIT_SNAPSHOT, 'HTTPS://YARA.EXAMPLE.COM/TenantA')
+    );
   });
 });
 
@@ -305,5 +313,16 @@ describe('honest DataSourceBadge display', () => {
     expect(getDataSourceDisplay('schedule_interpolated', false).label).toBe('SCHEDULED');
     expect(getDataSourceDisplay('simulated_kalman', false).label).toBe('KALMAN SIM');
     expect(getDataSourceDisplay('live_gtfs_rt', true).label).toBe('OFFLINE CACHED');
+  });
+});
+
+describe('snapshot payload validation', () => {
+  it('rejects null and malformed payloads while accepting valid TransitSnapshot objects', () => {
+    expect(isValidTransitSnapshot(null)).toBe(false);
+    expect(isValidTransitSnapshot(undefined)).toBe(false);
+    expect(isValidTransitSnapshot({})).toBe(false);
+    expect(isValidTransitSnapshot({ vehicle: null, inbound: {} })).toBe(false);
+    expect(isValidTransitSnapshot({ vehicle: {}, inbound: null })).toBe(false);
+    expect(isValidTransitSnapshot({ vehicle: { block_id: 'block_001' }, inbound: { T_total_sec: 120 } })).toBe(true);
   });
 });

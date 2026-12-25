@@ -11,7 +11,15 @@ import {
   searchStops as apiSearchStops,
   getNearbyStops as apiGetNearbyStops,
 } from '../services/api';
-import { CACHE_KEYS, loadCachedValue, saveCachedValue, scopedCacheKey } from '../lib/offlineCache';
+import {
+  CACHE_KEYS,
+  clearCachedValue,
+  loadCachedValue,
+  saveCachedValue,
+  scopedCacheKey,
+} from '../lib/offlineCache';
+
+const NEARBY_CACHE_TTL_MS = 15 * 60 * 1000;
 
 export type NearbyStopItem = NeonStop & { buses?: BusArrival[] };
 
@@ -83,9 +91,12 @@ export function useNeonRoutes(): UseNeonRoutesResult {
   const [lastNearbyOutcome, setLastNearbyOutcome] = useState<NearbyLookupOutcome | null>(null);
 
   const stopsCache = useRef<Record<string, NeonStop[]>>({});
+  const routesRequestSeqRef = useRef<number>(0);
   const nearbyRequestSeqRef = useRef<number>(0);
 
   const fetchRoutes = useCallback(async (page: number = 1, limit: number = 50): Promise<void> => {
+    const requestId = routesRequestSeqRef.current + 1;
+    routesRequestSeqRef.current = requestId;
     setIsLoading(true);
     setError(null);
     try {
@@ -93,6 +104,9 @@ export function useNeonRoutes(): UseNeonRoutesResult {
         throw new Error('EXPO_PUBLIC_API_URL is not configured');
       }
       const data = await getRoutes(page, limit);
+      if (routesRequestSeqRef.current !== requestId) {
+        return;
+      }
       setRoutes(data.routes);
       setTotalRoutes(data.total);
       setCurrentPage(data.page);
@@ -108,6 +122,9 @@ export function useNeonRoutes(): UseNeonRoutesResult {
         void saveCachedValue(scopedCacheKey(CACHE_KEYS.ROUTES_LIST, API_BASE_URL), cachePayload);
       }
     } catch (err) {
+      if (routesRequestSeqRef.current !== requestId) {
+        return;
+      }
       const message = err instanceof Error ? err.message : 'Failed to fetch routes';
       setError(message);
       // Preserve existing loaded routes & pagination when a later-page fetch fails.
@@ -115,6 +132,9 @@ export function useNeonRoutes(): UseNeonRoutesResult {
         const cached = await loadCachedValue<CachedRoutesPage | NeonRoute[]>(
           scopedCacheKey(CACHE_KEYS.ROUTES_LIST, API_BASE_URL)
         );
+        if (routesRequestSeqRef.current !== requestId) {
+          return;
+        }
         if (cached) {
           if (Array.isArray(cached.value)) {
             if (cached.value.length > 0) {
@@ -134,7 +154,9 @@ export function useNeonRoutes(): UseNeonRoutesResult {
         }
       }
     } finally {
-      setIsLoading(false);
+      if (routesRequestSeqRef.current === requestId) {
+        setIsLoading(false);
+      }
     }
   }, []);
 
@@ -201,12 +223,12 @@ export function useNeonRoutes(): UseNeonRoutesResult {
       const { latKey, lonKey } = nearbyLocationKey(lat, lon);
       try {
         const stops = await apiGetNearbyStops(lat, lon, limit);
-        const cachePayload: CachedNearbyEntry = { latKey, lonKey, limit, stops };
-        void saveCachedValue(scopedCacheKey(CACHE_KEYS.NEARBY_STOPS, API_BASE_URL), cachePayload);
-        // Ignore superseded lookups so an older location cannot overwrite a newer location's state
+        // Ignore superseded lookups before persisting or updating state
         if (nearbyRequestSeqRef.current !== requestId) {
           return stops;
         }
+        const cachePayload: CachedNearbyEntry = { latKey, lonKey, limit, stops };
+        void saveCachedValue(scopedCacheKey(CACHE_KEYS.NEARBY_STOPS, API_BASE_URL), cachePayload);
         setNearbyStops(stops);
         setNearbyStatus('success');
         setLastNearbyOutcome({ requestId, locKey, status: 'success' });
@@ -217,17 +239,21 @@ export function useNeonRoutes(): UseNeonRoutesResult {
           return [];
         }
         setError(err instanceof Error ? err.message : 'Failed to fetch nearby stops');
-        const cached =
+        const nearbyKey =
           IS_API_CONFIGURED && API_BASE_URL
-            ? await loadCachedValue<CachedNearbyEntry>(
-                scopedCacheKey(CACHE_KEYS.NEARBY_STOPS, API_BASE_URL)
-              )
+            ? scopedCacheKey(CACHE_KEYS.NEARBY_STOPS, API_BASE_URL)
             : null;
+        const cached = nearbyKey ? await loadCachedValue<CachedNearbyEntry>(nearbyKey) : null;
         if (nearbyRequestSeqRef.current !== requestId) {
           return [];
         }
+        const isExpired = cached ? Date.now() - cached.cachedAt > NEARBY_CACHE_TTL_MS : false;
+        if (isExpired && nearbyKey) {
+          void clearCachedValue(nearbyKey);
+        }
         if (
           cached &&
+          !isExpired &&
           cached.value &&
           !Array.isArray(cached.value) &&
           cached.value.latKey === latKey &&

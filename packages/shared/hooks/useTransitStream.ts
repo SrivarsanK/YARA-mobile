@@ -12,6 +12,7 @@ import {
   SSE_MAX_RECONNECT_ATTEMPTS,
 } from '../lib/constants';
 import { CACHE_KEYS, loadCachedValue, saveCachedValue, scopedCacheKey } from '../lib/offlineCache';
+import { isValidTransitSnapshot } from '../lib/snapshot';
 
 export interface UseTransitStreamResult {
   data: TransitSnapshot | null;
@@ -78,7 +79,7 @@ export function useTransitStream(): UseTransitStreamResult {
     }
     const cacheKey = scopedCacheKey(CACHE_KEYS.TRANSIT_SNAPSHOT, API_BASE_URL);
     loadCachedValue<TransitSnapshot>(cacheKey).then((cached) => {
-      if (active && cached && !hasLiveMessageRef.current) {
+      if (active && cached && isValidTransitSnapshot(cached.value) && !hasLiveMessageRef.current) {
         hasDataRef.current = true;
         setData(cached.value);
         setLastCachedAt(cached.cachedAt);
@@ -120,12 +121,17 @@ export function useTransitStream(): UseTransitStreamResult {
       return;
     }
 
+    setIsConnected(false);
     setIsReconnecting(true);
     const streamUrl = `${API_BASE_URL}/api/v1/stream`;
 
     const handleSnapshot = (raw: string) => {
       try {
-        const parsed = JSON.parse(raw) as TransitSnapshot;
+        const parsed: unknown = JSON.parse(raw);
+        if (!isValidTransitSnapshot(parsed)) {
+          setError('Received malformed telemetry payload from yara-core.');
+          return;
+        }
         hasLiveMessageRef.current = true;
         hasDataRef.current = true;
         setData(parsed);

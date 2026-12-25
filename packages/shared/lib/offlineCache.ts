@@ -102,8 +102,18 @@ export const CACHE_KEYS = {
 
 /** Scope a cache key to a specific backend deployment URL so switching targets never hydrates stale data. */
 export function scopedCacheKey(baseKey: string, apiBaseUrl: string): string {
-  const normalized = apiBaseUrl.trim().replace(/\/+$/, '').toLowerCase();
-  return `${baseKey}:${normalized || 'unconfigured'}`;
+  const trimmed = apiBaseUrl.trim();
+  if (!trimmed) {
+    return `${baseKey}:unconfigured`;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const originNormalized = `${parsed.protocol.toLowerCase()}//${parsed.host.toLowerCase()}`;
+    const pathPreserved = parsed.pathname.replace(/\/+$/, '');
+    return `${baseKey}:${originNormalized}${pathPreserved}${parsed.search}`;
+  } catch {
+    return `${baseKey}:${trimmed.replace(/\/+$/, '')}`;
+  }
 }
 
 export async function saveCachedValue<T>(key: string, value: T, now: number = Date.now()): Promise<void> {
