@@ -12,6 +12,8 @@ import {
   type MobileBasemapId,
 } from '@yara/shared/lib/basemaps';
 
+const CDN_REQUEST_TIMEOUT_MS = 8000;
+
 function hasValidCoords(lat?: number, lon?: number): boolean {
   return (
     typeof lat === 'number' &&
@@ -46,14 +48,27 @@ function loadStylesheetFromUrl(id: string, url: string, integrity: string): Prom
     link.href = url;
     link.integrity = integrity;
     link.crossOrigin = 'anonymous';
-    link.onload = () => {
-      link.dataset.loaded = 'true';
-      resolve();
+    let settled = false;
+    const finish = (ok: boolean, err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      link.onload = null;
+      link.onerror = null;
+      if (ok) {
+        link.dataset.loaded = 'true';
+        resolve();
+      } else {
+        link.remove();
+        reject(err);
+      }
     };
-    link.onerror = () => {
-      link.remove();
-      reject(new Error(`Failed to load Leaflet stylesheet from ${url}`));
-    };
+    const timer = setTimeout(
+      () => finish(false, new Error(`Timed out loading Leaflet stylesheet from ${url}`)),
+      CDN_REQUEST_TIMEOUT_MS
+    );
+    link.onload = () => finish(true);
+    link.onerror = () => finish(false, new Error(`Failed to load Leaflet stylesheet from ${url}`));
     document.head.appendChild(link);
   });
 }
@@ -65,37 +80,60 @@ function loadScriptFromUrl(url: string, integrity: string): Promise<void> {
     script.integrity = integrity;
     script.crossOrigin = 'anonymous';
     script.async = true;
-    script.onload = () => resolve();
-    script.onerror = () => {
-      script.remove();
-      reject(new Error(`Failed to load Leaflet script from ${url}`));
+    let settled = false;
+    const finish = (ok: boolean, err?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      script.onload = null;
+      script.onerror = null;
+      if (ok) {
+        resolve();
+      } else {
+        script.remove();
+        reject(err);
+      }
     };
+    const timer = setTimeout(
+      () => finish(false, new Error(`Timed out loading Leaflet script from ${url}`)),
+      CDN_REQUEST_TIMEOUT_MS
+    );
+    script.onload = () => finish(true);
+    script.onerror = () => finish(false, new Error(`Failed to load Leaflet script from ${url}`));
     document.head.appendChild(script);
   });
 }
 
 let leafletPromise: Promise<any> | null = null;
+let leafletCssPromise: Promise<void> | null = null;
 let leafletCssLoaded = false;
 
-async function ensureLeafletStylesheet(): Promise<void> {
-  if (leafletCssLoaded) return;
-  let lastError: unknown = null;
-  for (const cdn of LEAFLET_CDN_SOURCES) {
-    try {
-      await loadStylesheetFromUrl(`leaflet-css-${cdn.id}`, cdn.css, cdn.cssIntegrity);
-      leafletCssLoaded = true;
-      return;
-    } catch (err) {
-      lastError = err;
+function ensureLeafletStylesheet(): Promise<void> {
+  if (leafletCssLoaded) return Promise.resolve();
+  if (leafletCssPromise) return leafletCssPromise;
+  leafletCssPromise = (async () => {
+    let lastError: unknown = null;
+    for (const cdn of LEAFLET_CDN_SOURCES) {
+      if (leafletCssLoaded) return;
+      try {
+        await loadStylesheetFromUrl(`leaflet-css-${cdn.id}`, cdn.css, cdn.cssIntegrity);
+        leafletCssLoaded = true;
+        return;
+      } catch (err) {
+        lastError = err;
+      }
     }
-  }
-  throw lastError ?? new Error('Unable to load Leaflet stylesheet from any CDN');
+    leafletCssPromise = null;
+    throw lastError ?? new Error('Unable to load Leaflet stylesheet from any CDN');
+  })();
+  return leafletCssPromise;
 }
 
 async function ensureLeafletScript(): Promise<any> {
   if ((window as any).L) return (window as any).L;
   let lastError: unknown = null;
   for (const cdn of LEAFLET_CDN_SOURCES) {
+    if ((window as any).L) return (window as any).L;
     try {
       await loadScriptFromUrl(cdn.js, cdn.jsIntegrity);
       if ((window as any).L) {
@@ -119,13 +157,19 @@ function loadLeafletWithFallback(): Promise<any> {
       ensureLeafletStylesheet(),
       ensureLeafletScript(),
     ]);
-    if (cssResult.status === 'fulfilled' && scriptResult.status === 'fulfilled') {
+    if (scriptResult.status === 'fulfilled') {
+      if (cssResult.status === 'rejected') {
+        console.warn(
+          'Leaflet stylesheet CDNs unavailable; initializing map in degraded styling mode:',
+          cssResult.reason
+        );
+        // Allow future mounts or style selections to retry loading CSS.
+        leafletPromise = null;
+      }
       return scriptResult.value;
     }
     leafletPromise = null;
-    throw cssResult.status === 'rejected'
-      ? cssResult.reason
-      : (scriptResult as PromiseRejectedResult).reason;
+    throw scriptResult.reason;
   })();
 
   return leafletPromise;
@@ -150,11 +194,14 @@ export const Map: React.FC<MapViewProps> = ({
   const triedStylesRef = useRef<Set<MobileBasemapId>>(new Set());
   const tileErrorCountRef = useRef<number>(0);
   const appliedStyleRef = useRef<MobileBasemapId | null>(null);
+  const centeredOnUserRef = useRef<boolean>(false);
+  const bootstrapInFlightRef = useRef<boolean>(false);
   const onSelectStopRef = useRef(onSelectStop);
   onSelectStopRef.current = onSelectStop;
   const [basemapId, setBasemapId] = useState<MobileBasemapId>(DEFAULT_MOBILE_BASEMAP);
   const [mapReady, setMapReady] = useState<boolean>(false);
   const [fallbackLabel, setFallbackLabel] = useState<string | null>(null);
+  const [bootstrapAttempt, setBootstrapAttempt] = useState<number>(0);
 
   const latestPosRef = useRef({ vehicleLat, vehicleLon, userLat, userLon });
   latestPosRef.current = { vehicleLat, vehicleLon, userLat, userLon };
@@ -179,6 +226,15 @@ export const Map: React.FC<MapViewProps> = ({
     }).addTo(map);
 
     tileErrorCountRef.current = 0;
+    let layerLoadCount = 0;
+    layer.on('tileload', () => {
+      if (tileLayerRef.current !== layer) return;
+      tileErrorCountRef.current = 0;
+      layerLoadCount += 1;
+      if (layerLoadCount >= 2 && triedStylesRef.current.size > 0) {
+        triedStylesRef.current.clear();
+      }
+    });
     layer.on('tileerror', () => {
       if (tileLayerRef.current !== layer) return;
       tileErrorCountRef.current += 1;
@@ -196,10 +252,11 @@ export const Map: React.FC<MapViewProps> = ({
     appliedStyleRef.current = id;
   };
 
-  // Initialize Leaflet map ONCE per mount with cancellation guard
+  // Initialize Leaflet map ONCE per mount (or on explicit retry after failure)
   useEffect(() => {
     if (typeof window === 'undefined' || !mapContainerRef.current) return;
     let cancelled = false;
+    bootstrapInFlightRef.current = true;
 
     const init = async () => {
       try {
@@ -215,6 +272,7 @@ export const Map: React.FC<MapViewProps> = ({
         } = latestPosRef.current;
         const curStops = latestStopsRef.current;
         const hasUserLoc = hasValidCoords(curUserLat, curUserLon);
+        centeredOnUserRef.current = hasUserLoc;
         const centerLat =
           (hasUserLoc ? curUserLat : undefined) ??
           curVehicleLat ??
@@ -232,6 +290,9 @@ export const Map: React.FC<MapViewProps> = ({
           zoomControl: false,
           attributionControl: false,
         });
+        map.once('dragstart', () => {
+          centeredOnUserRef.current = false;
+        });
 
         attachTileLayer(L, map, latestBasemapRef.current);
         overlayGroupRef.current = L.layerGroup().addTo(map);
@@ -239,6 +300,8 @@ export const Map: React.FC<MapViewProps> = ({
         setMapReady(true);
       } catch (err) {
         console.warn('Leaflet map initialization error:', err);
+      } finally {
+        bootstrapInFlightRef.current = false;
       }
     };
 
@@ -246,6 +309,8 @@ export const Map: React.FC<MapViewProps> = ({
 
     return () => {
       cancelled = true;
+      bootstrapInFlightRef.current = false;
+      centeredOnUserRef.current = false;
       setMapReady(false);
       busMarkerRef.current = null;
       userMarkerRef.current = null;
@@ -257,9 +322,9 @@ export const Map: React.FC<MapViewProps> = ({
         mapInstanceRef.current = null;
       }
     };
-    // Initialize once per mount
+    // Initialize once per mount, or when retrying a failed bootstrap
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [bootstrapAttempt]);
 
   // Swap tile layer in-place when basemapId changes
   useEffect(() => {
@@ -387,6 +452,7 @@ export const Map: React.FC<MapViewProps> = ({
     }).addTo(group);
 
     if (latLons.length > 0) {
+      centeredOnUserRef.current = false;
       map.fitBounds(L.latLngBounds(latLons), { padding: [40, 40] });
     }
   }, [mapReady, stops, routeCode]);
@@ -403,6 +469,19 @@ export const Map: React.FC<MapViewProps> = ({
     if (!hasValidCoords(userLat, userLon)) {
       userMarkerRef.current?.remove();
       userMarkerRef.current = null;
+      if (centeredOnUserRef.current && mapInstanceRef.current) {
+        centeredOnUserRef.current = false;
+        const curStops = latestStopsRef.current;
+        if (curStops.length > 0 && leafletRef.current) {
+          const latLons = curStops.map((s) => [s.lat, s.lon] as [number, number]);
+          mapInstanceRef.current.fitBounds(leafletRef.current.latLngBounds(latLons), {
+            padding: [40, 40],
+          });
+        } else {
+          const { vehicleLat: vLat, vehicleLon: vLon } = latestPosRef.current;
+          mapInstanceRef.current.setView([vLat ?? 13.0302, vLon ?? 80.1806], 14);
+        }
+      }
       return;
     }
     if (userMarkerRef.current) {
@@ -431,6 +510,16 @@ export const Map: React.FC<MapViewProps> = ({
   const handleSelectStyle = (id: MobileBasemapId) => {
     triedStylesRef.current.clear();
     setFallbackLabel(null);
+    if (!leafletCssLoaded) {
+      ensureLeafletStylesheet().catch(() => {
+        // Degraded styling mode remains active until a stylesheet CDN responds
+      });
+    }
+    if (!mapInstanceRef.current && !bootstrapInFlightRef.current) {
+      setBasemapId(id);
+      setBootstrapAttempt((attempt) => attempt + 1);
+      return;
+    }
     if (id === basemapId && leafletRef.current && mapInstanceRef.current) {
       attachTileLayer(leafletRef.current, mapInstanceRef.current, id);
       return;
