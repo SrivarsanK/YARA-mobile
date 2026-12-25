@@ -12,6 +12,15 @@ import {
   type MobileBasemapId,
 } from '@yara/shared/lib/basemaps';
 
+function hasValidCoords(lat?: number, lon?: number): boolean {
+  return (
+    typeof lat === 'number' &&
+    Number.isFinite(lat) &&
+    typeof lon === 'number' &&
+    Number.isFinite(lon)
+  );
+}
+
 function escapeHtml(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -68,29 +77,55 @@ function loadScriptFromUrl(url: string, integrity: string): Promise<void> {
 let leafletPromise: Promise<any> | null = null;
 let leafletCssLoaded = false;
 
+async function ensureLeafletStylesheet(): Promise<void> {
+  if (leafletCssLoaded) return;
+  let lastError: unknown = null;
+  for (const cdn of LEAFLET_CDN_SOURCES) {
+    try {
+      await loadStylesheetFromUrl(`leaflet-css-${cdn.id}`, cdn.css, cdn.cssIntegrity);
+      leafletCssLoaded = true;
+      return;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError ?? new Error('Unable to load Leaflet stylesheet from any CDN');
+}
+
+async function ensureLeafletScript(): Promise<any> {
+  if ((window as any).L) return (window as any).L;
+  let lastError: unknown = null;
+  for (const cdn of LEAFLET_CDN_SOURCES) {
+    try {
+      await loadScriptFromUrl(cdn.js, cdn.jsIntegrity);
+      if ((window as any).L) {
+        return (window as any).L;
+      }
+      lastError = new Error(`Leaflet global missing after loading ${cdn.js}`);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError ?? new Error('Unable to load Leaflet script from any CDN');
+}
+
 function loadLeafletWithFallback(): Promise<any> {
   if (typeof window === 'undefined') return Promise.resolve(null);
   if ((window as any).L && leafletCssLoaded) return Promise.resolve((window as any).L);
   if (leafletPromise) return leafletPromise;
 
   leafletPromise = (async () => {
-    let lastError: unknown = null;
-    for (const cdn of LEAFLET_CDN_SOURCES) {
-      try {
-        await loadStylesheetFromUrl(`leaflet-css-${cdn.id}`, cdn.css, cdn.cssIntegrity);
-        leafletCssLoaded = true;
-        if (!(window as any).L) {
-          await loadScriptFromUrl(cdn.js, cdn.jsIntegrity);
-        }
-        if ((window as any).L) {
-          return (window as any).L;
-        }
-      } catch (err) {
-        lastError = err;
-      }
+    const [cssResult, scriptResult] = await Promise.allSettled([
+      ensureLeafletStylesheet(),
+      ensureLeafletScript(),
+    ]);
+    if (cssResult.status === 'fulfilled' && scriptResult.status === 'fulfilled') {
+      return scriptResult.value;
     }
     leafletPromise = null;
-    throw lastError ?? new Error('Unable to load Leaflet from any CDN');
+    throw cssResult.status === 'rejected'
+      ? cssResult.reason
+      : (scriptResult as PromiseRejectedResult).reason;
   })();
 
   return leafletPromise;
@@ -117,12 +152,16 @@ export const Map: React.FC<MapViewProps> = ({
   const appliedStyleRef = useRef<MobileBasemapId | null>(null);
   const onSelectStopRef = useRef(onSelectStop);
   onSelectStopRef.current = onSelectStop;
-  const latestPosRef = useRef({ vehicleLat, vehicleLon, userLat, userLon });
-  latestPosRef.current = { vehicleLat, vehicleLon, userLat, userLon };
-
   const [basemapId, setBasemapId] = useState<MobileBasemapId>(DEFAULT_MOBILE_BASEMAP);
   const [mapReady, setMapReady] = useState<boolean>(false);
   const [fallbackLabel, setFallbackLabel] = useState<string | null>(null);
+
+  const latestPosRef = useRef({ vehicleLat, vehicleLon, userLat, userLon });
+  latestPosRef.current = { vehicleLat, vehicleLon, userLat, userLon };
+  const latestStopsRef = useRef(stops);
+  latestStopsRef.current = stops;
+  const latestBasemapRef = useRef(basemapId);
+  latestBasemapRef.current = basemapId;
 
   const attachTileLayer = (L: any, map: any, id: MobileBasemapId) => {
     if (tileLayerRef.current) {
@@ -141,6 +180,7 @@ export const Map: React.FC<MapViewProps> = ({
 
     tileErrorCountRef.current = 0;
     layer.on('tileerror', () => {
+      if (tileLayerRef.current !== layer) return;
       tileErrorCountRef.current += 1;
       if (tileErrorCountRef.current >= 3) {
         triedStylesRef.current.add(id);
@@ -167,8 +207,24 @@ export const Map: React.FC<MapViewProps> = ({
         if (cancelled || !mapContainerRef.current || !L) return;
 
         leafletRef.current = L;
-        const centerLat = userLat ?? vehicleLat ?? stops[0]?.lat ?? 13.0302;
-        const centerLon = userLon ?? vehicleLon ?? stops[0]?.lon ?? 80.1806;
+        const {
+          userLat: curUserLat,
+          userLon: curUserLon,
+          vehicleLat: curVehicleLat,
+          vehicleLon: curVehicleLon,
+        } = latestPosRef.current;
+        const curStops = latestStopsRef.current;
+        const hasUserLoc = hasValidCoords(curUserLat, curUserLon);
+        const centerLat =
+          (hasUserLoc ? curUserLat : undefined) ??
+          curVehicleLat ??
+          curStops[0]?.lat ??
+          13.0302;
+        const centerLon =
+          (hasUserLoc ? curUserLon : undefined) ??
+          curVehicleLon ??
+          curStops[0]?.lon ??
+          80.1806;
 
         const map = L.map(mapContainerRef.current, {
           center: [centerLat, centerLon],
@@ -177,7 +233,7 @@ export const Map: React.FC<MapViewProps> = ({
           attributionControl: false,
         });
 
-        attachTileLayer(L, map, basemapId);
+        attachTileLayer(L, map, latestBasemapRef.current);
         overlayGroupRef.current = L.layerGroup().addTo(map);
         mapInstanceRef.current = map;
         setMapReady(true);
@@ -288,7 +344,7 @@ export const Map: React.FC<MapViewProps> = ({
       userLon: curUserLon,
     } = latestPosRef.current;
 
-    if (curUserLat && curUserLon) {
+    if (hasValidCoords(curUserLat, curUserLon)) {
       const userIcon = L.divIcon({
         className: '',
         html: `
@@ -344,7 +400,7 @@ export const Map: React.FC<MapViewProps> = ({
 
   useEffect(() => {
     if (!mapReady) return;
-    if (!userLat || !userLon) {
+    if (!hasValidCoords(userLat, userLon)) {
       userMarkerRef.current?.remove();
       userMarkerRef.current = null;
       return;
