@@ -21,10 +21,40 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
-function loadScriptFromUrl(url: string): Promise<void> {
+function loadStylesheetFromUrl(id: string, url: string, integrity: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const existing = document.getElementById(id) as HTMLLinkElement | null;
+    if (existing?.dataset.loaded === 'true') {
+      resolve();
+      return;
+    }
+    if (existing) {
+      existing.remove();
+    }
+    const link = document.createElement('link');
+    link.id = id;
+    link.rel = 'stylesheet';
+    link.href = url;
+    link.integrity = integrity;
+    link.crossOrigin = 'anonymous';
+    link.onload = () => {
+      link.dataset.loaded = 'true';
+      resolve();
+    };
+    link.onerror = () => {
+      link.remove();
+      reject(new Error(`Failed to load Leaflet stylesheet from ${url}`));
+    };
+    document.head.appendChild(link);
+  });
+}
+
+function loadScriptFromUrl(url: string, integrity: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const script = document.createElement('script');
     script.src = url;
+    script.integrity = integrity;
+    script.crossOrigin = 'anonymous';
     script.async = true;
     script.onload = () => resolve();
     script.onerror = () => {
@@ -36,25 +66,22 @@ function loadScriptFromUrl(url: string): Promise<void> {
 }
 
 let leafletPromise: Promise<any> | null = null;
+let leafletCssLoaded = false;
 
 function loadLeafletWithFallback(): Promise<any> {
   if (typeof window === 'undefined') return Promise.resolve(null);
-  if ((window as any).L) return Promise.resolve((window as any).L);
+  if ((window as any).L && leafletCssLoaded) return Promise.resolve((window as any).L);
   if (leafletPromise) return leafletPromise;
 
   leafletPromise = (async () => {
     let lastError: unknown = null;
     for (const cdn of LEAFLET_CDN_SOURCES) {
       try {
-        const cssId = `leaflet-css-${cdn.css.includes('jsdelivr') ? 'jsdelivr' : 'unpkg'}`;
-        if (!document.getElementById(cssId)) {
-          const link = document.createElement('link');
-          link.id = cssId;
-          link.rel = 'stylesheet';
-          link.href = cdn.css;
-          document.head.appendChild(link);
+        await loadStylesheetFromUrl(`leaflet-css-${cdn.id}`, cdn.css, cdn.cssIntegrity);
+        leafletCssLoaded = true;
+        if (!(window as any).L) {
+          await loadScriptFromUrl(cdn.js, cdn.jsIntegrity);
         }
-        await loadScriptFromUrl(cdn.js);
         if ((window as any).L) {
           return (window as any).L;
         }
@@ -108,6 +135,7 @@ export const Map: React.FC<MapViewProps> = ({
     const cfg = getMobileBasemap(id);
     const layer = L.tileLayer(cfg.tileUrl, {
       maxZoom: cfg.maxZoom,
+      attribution: cfg.attribution,
       ...(cfg.subdomains ? { subdomains: cfg.subdomains } : {}),
     }).addTo(map);
 
@@ -315,7 +343,12 @@ export const Map: React.FC<MapViewProps> = ({
   }, [vehicleLat, vehicleLon]);
 
   useEffect(() => {
-    if (!mapReady || !userLat || !userLon) return;
+    if (!mapReady) return;
+    if (!userLat || !userLon) {
+      userMarkerRef.current?.remove();
+      userMarkerRef.current = null;
+      return;
+    }
     if (userMarkerRef.current) {
       userMarkerRef.current.setLatLng([userLat, userLon]);
     } else if (leafletRef.current && overlayGroupRef.current) {
@@ -337,9 +370,15 @@ export const Map: React.FC<MapViewProps> = ({
     }
   }, [mapReady, userLat, userLon]);
 
+  const activeBasemap = getMobileBasemap(basemapId);
+
   const handleSelectStyle = (id: MobileBasemapId) => {
     triedStylesRef.current.clear();
     setFallbackLabel(null);
+    if (id === basemapId && leafletRef.current && mapInstanceRef.current) {
+      attachTileLayer(leafletRef.current, mapInstanceRef.current, id);
+      return;
+    }
     setBasemapId(id);
   };
 
@@ -406,6 +445,23 @@ export const Map: React.FC<MapViewProps> = ({
             {fallbackLabel}
           </span>
         )}
+      </div>
+      <div
+        style={{
+          position: 'absolute',
+          bottom: 6,
+          left: 8,
+          zIndex: 900,
+          background: 'rgba(255,255,255,0.88)',
+          color: '#334155',
+          padding: '2px 7px',
+          borderRadius: 6,
+          fontSize: 10,
+          fontWeight: 600,
+          pointerEvents: 'none',
+        }}
+      >
+        {activeBasemap.attribution}
       </div>
     </View>
   );

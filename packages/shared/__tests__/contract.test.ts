@@ -400,6 +400,11 @@ describe('resilient keyless basemap catalog', () => {
     for (const style of MOBILE_BASEMAP_STYLES) {
       expect(style.tileUrl).toMatch(/^https:\/\//);
       expect(style.tileUrl).not.toMatch(/api[_-]?key|token=/i);
+      expect(style.attribution.length).toBeGreaterThan(5);
+    }
+    for (const cdn of LEAFLET_CDN_SOURCES) {
+      expect(cdn.cssIntegrity).toMatch(/^sha256-/);
+      expect(cdn.jsIntegrity).toMatch(/^sha256-/);
     }
     expect(getMobileBasemap('esri-satellite').shortLabel).toBe('Satellite');
   });

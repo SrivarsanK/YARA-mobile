@@ -63,14 +63,28 @@ export const MOBILE_FALLBACK_ORDER: readonly MobileBasemapId[] = [
   'carto-dark',
 ];
 
-export const LEAFLET_CDN_SOURCES: readonly { css: string; js: string }[] = [
+export interface LeafletCdnSource {
+  id: string;
+  css: string;
+  cssIntegrity: string;
+  js: string;
+  jsIntegrity: string;
+}
+
+export const LEAFLET_CDN_SOURCES: readonly LeafletCdnSource[] = [
   {
+    id: 'unpkg',
     css: 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css',
+    cssIntegrity: 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=',
     js: 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js',
+    jsIntegrity: 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=',
   },
   {
+    id: 'jsdelivr',
     css: 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css',
+    cssIntegrity: 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=',
     js: 'https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js',
+    jsIntegrity: 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=',
   },
 ];
 
