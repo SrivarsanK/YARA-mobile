@@ -4,6 +4,7 @@
 export * from './lib/types';
 export * from './lib/constants';
 export * from './lib/agencies';
+export * from './lib/basemaps';
 export * from './lib/offlineCache';
 export * from './lib/snapshot';
 export * from './lib/dataSource';
