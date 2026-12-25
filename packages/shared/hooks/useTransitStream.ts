@@ -11,7 +11,7 @@ import {
   SSE_RECONNECT_DELAY_MS,
   SSE_MAX_RECONNECT_ATTEMPTS,
 } from '../lib/constants';
-import { CACHE_KEYS, loadCachedValue, saveCachedValue } from '../lib/offlineCache';
+import { CACHE_KEYS, loadCachedValue, saveCachedValue, scopedCacheKey } from '../lib/offlineCache';
 
 export interface UseTransitStreamResult {
   data: TransitSnapshot | null;
@@ -68,10 +68,16 @@ export function useTransitStream(): UseTransitStreamResult {
   const hasLiveMessageRef = useRef<boolean>(false);
   const hasDataRef = useRef<boolean>(false);
 
-  // Hydrate last known snapshot from offline cache immediately; skip all metadata if a live frame arrived first
+  // Hydrate last known snapshot from offline cache scoped to current backend deployment
   useEffect(() => {
     let active = true;
-    loadCachedValue<TransitSnapshot>(CACHE_KEYS.TRANSIT_SNAPSHOT).then((cached) => {
+    if (!IS_API_CONFIGURED || !API_BASE_URL) {
+      return () => {
+        active = false;
+      };
+    }
+    const cacheKey = scopedCacheKey(CACHE_KEYS.TRANSIT_SNAPSHOT, API_BASE_URL);
+    loadCachedValue<TransitSnapshot>(cacheKey).then((cached) => {
       if (active && cached && !hasLiveMessageRef.current) {
         hasDataRef.current = true;
         setData(cached.value);
@@ -131,7 +137,7 @@ export function useTransitStream(): UseTransitStreamResult {
         setReconnectAttempts(0);
         const now = Date.now();
         setLastCachedAt(now);
-        void saveCachedValue(CACHE_KEYS.TRANSIT_SNAPSHOT, parsed, now);
+        void saveCachedValue(scopedCacheKey(CACHE_KEYS.TRANSIT_SNAPSHOT, API_BASE_URL), parsed, now);
       } catch {
         setError('Received malformed telemetry payload from yara-core.');
       }

@@ -6,6 +6,7 @@ import {
   loadCachedValue,
   saveCachedValue,
   clearCachedValue,
+  scopedCacheKey,
   setCacheStorageAdapter,
 } from '../lib/offlineCache';
 import {
@@ -108,6 +109,13 @@ describe('offlineCache', () => {
     expect(await adapter.getItem('k')).toBe('fresh-in-memory');
     await adapter.removeItem('k');
     expect(await adapter.getItem('k')).toBeNull();
+  });
+
+  it('scopes cache keys by backend deployment URL to isolate persisted data', () => {
+    const prodKey = scopedCacheKey(CACHE_KEYS.TRANSIT_SNAPSHOT, 'https://yara-prod.onrender.com/');
+    const stagingKey = scopedCacheKey(CACHE_KEYS.TRANSIT_SNAPSHOT, 'https://yara-staging.onrender.com');
+    expect(prodKey).not.toBe(stagingKey);
+    expect(prodKey).toBe(scopedCacheKey(CACHE_KEYS.TRANSIT_SNAPSHOT, 'HTTPS://YARA-PROD.ONRENDER.COM'));
   });
 });
 

@@ -604,42 +604,53 @@ export const ScenarioScreen: React.FC = () => {
       engineStateRef.current.abortController = controller;
 
       try {
-        let succeeded = 0;
-        // Record every server-acknowledged fault immediately on fulfillment so Reset interruption
-        // never silently drops confirmed mutations from client history, while runId still fences advancement.
+        let confirmed = 0;
+        let rejected = 0;
+        let abortedCount = 0;
+        const attemptedLabels = faults.map(f => f.type);
+
+        // Track every dispatched fault outcome individually so Reset interruption never loses
+        // visibility into confirmed, rejected, or unconfirmed (aborted) mutations.
         await Promise.allSettled(
           faults.map(f =>
             injectFault(targetId, f.req, undefined, undefined, {
               signal: controller.signal,
               timeoutMs: 8000,
-            }).then(responseData => {
-              succeeded += 1;
-              addInjectEntry({
-                vehicleId: targetId,
-                type: f.type,
-                payload: f.req,
-                response: responseData.vehicle,
-              });
-              return responseData;
             })
+              .then(responseData => {
+                confirmed += 1;
+                addInjectEntry({
+                  vehicleId: targetId,
+                  type: f.type,
+                  payload: f.req,
+                  response: responseData.vehicle,
+                });
+                return responseData;
+              })
+              .catch((err: unknown) => {
+                if (controller.signal.aborted) {
+                  abortedCount += 1;
+                } else {
+                  rejected += 1;
+                }
+                throw err;
+              })
           )
         );
 
         if (!isRunActive(runId) || controller.signal.aborted) {
-          if (succeeded > 0) {
-            addLog(
-              `Stage ${stageNum}: Triple Fault Interrupted`,
-              `Reset interrupted batch after ${succeeded}/${faults.length} fault(s) were acknowledged by backend`,
-              'warning',
-              0,
-              'ABORT',
-              stageNum
-            );
-          }
+          addLog(
+            `Stage ${stageNum}: Triple Fault Interrupted (Run #${runId})`,
+            `Target ${targetId} [${attemptedLabels.join(', ')}] - confirmed: ${confirmed}, rejected: ${rejected}, unconfirmed/aborted: ${abortedCount}`,
+            'warning',
+            0,
+            'ABORT',
+            stageNum
+          );
           return false;
         }
 
-        if (succeeded === faults.length) {
+        if (confirmed === faults.length) {
           addLog(
             `Stage ${stageNum}: Simultaneous Triple Fault`,
             'HTTP 200 OK - Fired Delay (+300s), GNSS Dropout (15s), Crowd Spike (30s) concurrently',
@@ -652,14 +663,14 @@ export const ScenarioScreen: React.FC = () => {
         }
 
         addLog(
-          `Stage ${stageNum}: Triple Fault Failed`,
-          `Only ${succeeded}/${faults.length} fault calls succeeded`,
+          `Stage ${stageNum}: Triple Fault Failed (Run #${runId})`,
+          `Target ${targetId} - confirmed: ${confirmed}/${faults.length}, rejected: ${rejected}, unconfirmed: ${abortedCount}`,
           'error',
           0,
           'ERR',
           stageNum
         );
-        showToast(`Triple fault failed (${succeeded}/${faults.length} succeeded)`, 'error');
+        showToast(`Triple fault failed (${confirmed}/${faults.length} confirmed)`, 'error');
         return false;
       } finally {
         if (engineStateRef.current.abortController === controller) {

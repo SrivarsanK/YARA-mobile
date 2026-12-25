@@ -100,6 +100,12 @@ export const CACHE_KEYS = {
   NEARBY_STOPS: 'yara:v1:nearby_stops',
 } as const;
 
+/** Scope a cache key to a specific backend deployment URL so switching targets never hydrates stale data. */
+export function scopedCacheKey(baseKey: string, apiBaseUrl: string): string {
+  const normalized = apiBaseUrl.trim().replace(/\/+$/, '').toLowerCase();
+  return `${baseKey}:${normalized || 'unconfigured'}`;
+}
+
 export async function saveCachedValue<T>(key: string, value: T, now: number = Date.now()): Promise<void> {
   const entry: CachedEntry<T> = { value, cachedAt: now };
   try {

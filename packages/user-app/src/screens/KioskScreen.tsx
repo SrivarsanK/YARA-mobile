@@ -251,9 +251,13 @@ export const KioskScreen: React.FC = () => {
               </>
             ) : (
               <>
-                {isReconnecting && <ActivityIndicator size="large" color="#F7A501" />}
+                {(isReconnecting || isConnected) && (
+                  <ActivityIndicator size="large" color="#F7A501" />
+                )}
                 <Text style={styles.loadingTitle}>
-                  {isReconnecting
+                  {isConnected
+                    ? 'Connected · Awaiting First Telemetry Snapshot...'
+                    : isReconnecting
                     ? 'Connecting to Yara Transit Stream...'
                     : 'Disconnected from Yara Transit Stream'}
                 </Text>
