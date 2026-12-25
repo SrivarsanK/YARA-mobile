@@ -22,6 +22,15 @@ import {
 } from '../services/api';
 import { getDataSourceDisplay } from '../lib/dataSource';
 import { isValidTransitSnapshot } from '../lib/snapshot';
+import {
+  DEFAULT_MOBILE_BASEMAP,
+  LEAFLET_CDN_SOURCES,
+  MOBILE_BASEMAP_STYLES,
+  MOBILE_FALLBACK_ORDER,
+  getMobileBasemap,
+  getNextMobileFallbackBasemap,
+  type MobileBasemapId,
+} from '../lib/basemaps';
 
 describe('constants & env resolution', () => {
   it('ALWAYS prefers EXPO_PUBLIC_API_URL before browser window.location.hostname', () => {
@@ -380,5 +389,37 @@ describe('snapshot payload validation', () => {
         vehicle: { ...completeSnapshot.vehicle, data_source: 'unknown' },
       })
     ).toBe(false);
+  });
+});
+
+describe('resilient keyless basemap catalog', () => {
+  it('defines keyless tile URLs and multiple Leaflet CDN fallbacks', () => {
+    expect(DEFAULT_MOBILE_BASEMAP).toBe('carto-voyager');
+    expect(MOBILE_BASEMAP_STYLES.length).toBe(4);
+    expect(LEAFLET_CDN_SOURCES.length).toBeGreaterThanOrEqual(2);
+    for (const style of MOBILE_BASEMAP_STYLES) {
+      expect(style.tileUrl).toMatch(/^https:\/\//);
+      expect(style.tileUrl).not.toMatch(/api[_-]?key|token=/i);
+      expect(style.attribution.length).toBeGreaterThan(5);
+    }
+    for (const cdn of LEAFLET_CDN_SOURCES) {
+      expect(cdn.cssIntegrity).toMatch(/^sha256-/);
+      expect(cdn.jsIntegrity).toMatch(/^sha256-/);
+    }
+    expect(getMobileBasemap('esri-satellite').shortLabel).toBe('Satellite');
+  });
+
+  it('cycles through all fallback basemaps without repeats', () => {
+    const tried = new Set<MobileBasemapId>(['carto-voyager']);
+    const order: MobileBasemapId[] = ['carto-voyager'];
+    let current: MobileBasemapId = 'carto-voyager';
+    while (true) {
+      const next = getNextMobileFallbackBasemap(current, tried);
+      if (!next) break;
+      tried.add(next);
+      order.push(next);
+      current = next;
+    }
+    expect(order).toEqual([...MOBILE_FALLBACK_ORDER]);
   });
 });
