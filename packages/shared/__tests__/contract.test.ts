@@ -359,5 +359,26 @@ describe('snapshot payload validation', () => {
       event_log: [{ ts: '09:35:12', event: 'Kalman update', delta_sec: 0 }],
     };
     expect(isValidTransitSnapshot(completeSnapshot)).toBe(true);
+    expect(isValidTransitSnapshot({ ...completeSnapshot, event_log: [] })).toBe(true);
+    expect(
+      isValidTransitSnapshot({
+        ...completeSnapshot,
+        meta: undefined,
+        vehicle: { ...completeSnapshot.vehicle, data_source: undefined },
+      })
+    ).toBe(true);
+    expect(isValidTransitSnapshot({ ...completeSnapshot, event_log: [null] })).toBe(false);
+    expect(
+      isValidTransitSnapshot({
+        ...completeSnapshot,
+        meta: { ...completeSnapshot.meta, data_source: 'unknown' },
+      })
+    ).toBe(false);
+    expect(
+      isValidTransitSnapshot({
+        ...completeSnapshot,
+        vehicle: { ...completeSnapshot.vehicle, data_source: 'unknown' },
+      })
+    ).toBe(false);
   });
 });

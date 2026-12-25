@@ -44,6 +44,7 @@ import type {
   DropoutRequest,
   CrowdSpikeRequest,
   FaultRequest,
+  VehicleTelemetry,
 } from '@yara/shared';
 import { useAdmin } from '../context/AdminContext';
 
@@ -539,17 +540,20 @@ export const ScenarioScreen: React.FC = () => {
       const controller = new AbortController();
       engineStateRef.current.abortController = controller;
 
+      const isUsableFaultConfirmation = (resp: unknown): resp is { ok: true; vehicle: VehicleTelemetry } => {
+        if (!resp || typeof resp !== 'object') return false;
+        const r = resp as Record<string, unknown>;
+        if (r.ok !== true || !r.vehicle || typeof r.vehicle !== 'object') return false;
+        const v = r.vehicle as Record<string, unknown>;
+        return typeof v.vehicle_id === 'string' && v.vehicle_id.trim().length > 0;
+      };
+
       try {
         const responseData = await injectFault(targetId, fault, undefined, undefined, {
           signal: controller.signal,
           timeoutMs: 8000,
         });
-        const isConfirmed =
-          Boolean(responseData) &&
-          typeof responseData === 'object' &&
-          responseData.ok === true &&
-          Boolean(responseData.vehicle) &&
-          typeof responseData.vehicle === 'object';
+        const isConfirmed = isUsableFaultConfirmation(responseData);
 
         if (isConfirmed) {
           // Record acknowledged backend mutation even if Reset invalidated the run, while still fencing advancement
@@ -661,13 +665,15 @@ export const ScenarioScreen: React.FC = () => {
                 signal: controller.signal,
                 timeoutMs: 8000,
               });
-              if (
-                !responseData ||
-                typeof responseData !== 'object' ||
-                responseData.ok !== true ||
-                !responseData.vehicle ||
-                typeof responseData.vehicle !== 'object'
-              ) {
+              const v =
+                responseData &&
+                typeof responseData === 'object' &&
+                responseData.ok === true &&
+                responseData.vehicle &&
+                typeof responseData.vehicle === 'object'
+                  ? (responseData.vehicle as unknown as Record<string, unknown>)
+                  : null;
+              if (!v || typeof v.vehicle_id !== 'string' || v.vehicle_id.trim().length === 0) {
                 return 'unconfirmed';
               }
               addInjectEntry({
@@ -882,13 +888,20 @@ export const ScenarioScreen: React.FC = () => {
     setCurrentStageIdx(0);
     setStageCountdown(null);
 
-    // Call canonical yara-core reset with bounded deadline
+    // Call canonical yara-core reset with bounded deadline, fenced to this reset runId
+    const resetRunId = engineStateRef.current.runId;
     try {
       await resetPipeline(undefined, undefined, { timeoutMs: 6000 });
+      if (engineStateRef.current.runId !== resetRunId) {
+        return;
+      }
       addLog('Pipeline & Scenario Reset', 'yara-core restored to baseline state', 'success');
       showToast('Scenario & Pipeline Reset', 'success');
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Reset failed';
+      if (engineStateRef.current.runId !== resetRunId) {
+        return;
+      }
       addLog('Backend Reset Failed', msg, 'error');
       showToast(`Backend reset failed: ${msg}`, 'error');
     }
