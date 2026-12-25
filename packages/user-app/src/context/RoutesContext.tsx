@@ -96,9 +96,10 @@ export const RoutesProvider: React.FC<RoutesProviderProps> = ({ children }) => {
       return;
     }
 
-    // Lookup failed or returned cached fallback: if connectivity recovered mid-flight, consume one retry now
+    // Lookup failed or returned cached fallback: visible nearby results no longer match any prior success
+    succeededLocationRef.current = null;
     const pending = pendingReconnectRetryRef.current;
-    if (pending && pending.locKey === outcome.locKey && succeededLocationRef.current !== pending.locKey) {
+    if (pending && pending.locKey === outcome.locKey) {
       pendingReconnectRetryRef.current = null;
       inFlightLocationRef.current = pending.locKey;
       void neon.fetchNearbyStops(pending.lat, pending.lon);
@@ -126,7 +127,8 @@ export const RoutesProvider: React.FC<RoutesProviderProps> = ({ children }) => {
       return;
     }
 
-    // Location changed or connectivity recovered after prior failure -> start fresh lookup
+    // Location changed or connectivity recovered after prior failure -> invalidate old location and start fresh lookup
+    succeededLocationRef.current = null;
     pendingReconnectRetryRef.current = null;
     inFlightLocationRef.current = locKey;
     void neon.fetchNearbyStops(location.lat, location.lon);

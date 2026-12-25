@@ -21,7 +21,6 @@ import {
   Database,
   ArrowLeft,
   RefreshCw,
-  RotateCcw,
   Cpu,
   Bus,
   Zap,
@@ -36,7 +35,6 @@ import {
   injectDelay,
   injectDropout,
   injectCrowdSpike,
-  resetPipeline,
 } from '@yara/shared/services/api';
 import type { SystemHealth } from '@yara/shared/lib/types';
 
@@ -129,19 +127,6 @@ export const AdminScreen: React.FC = () => {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Request failed';
       showToast(`Crowd spike failed (${selectedVehicle}): ${msg}`, false);
-    } finally {
-      setIsInjecting(false);
-    }
-  };
-
-  const handleReset = async () => {
-    setIsInjecting(true);
-    try {
-      await resetPipeline(undefined, undefined, { timeoutMs: 6000 });
-      showToast('Pipeline reset to baseline schedule', true);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Reset failed';
-      showToast(`Reset failed: ${msg}`, false);
     } finally {
       setIsInjecting(false);
     }
@@ -350,23 +335,6 @@ export const AdminScreen: React.FC = () => {
               <Text style={styles.actionTitle}>Surge Passenger Crowd Spike</Text>
               <Text style={styles.actionDesc}>
                 Updates occupancy band to VERY_CROWDED across SSE stream & kiosk board
-              </Text>
-            </View>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            style={styles.injectActionBtnSlate}
-            activeOpacity={0.8}
-            disabled={isInjecting}
-            onPress={() => void handleReset()}
-          >
-            <View style={styles.actionIconBoxSlate}>
-              <RotateCcw size={20} color="#334155" />
-            </View>
-            <View style={styles.actionContent}>
-              <Text style={styles.actionTitle}>Reset Pipeline Baseline</Text>
-              <Text style={styles.actionDesc}>
-                POST /api/v1/reset to clear accumulated delays, dropouts, and spikes
               </Text>
             </View>
           </TouchableOpacity>

@@ -544,9 +544,50 @@ export const ScenarioScreen: React.FC = () => {
           signal: controller.signal,
           timeoutMs: 8000,
         });
+        const isConfirmed =
+          Boolean(responseData) &&
+          typeof responseData === 'object' &&
+          responseData.ok === true &&
+          Boolean(responseData.vehicle) &&
+          typeof responseData.vehicle === 'object';
+
+        if (isConfirmed) {
+          // Record acknowledged backend mutation even if Reset invalidated the run, while still fencing advancement
+          addInjectEntry({
+            vehicleId: targetId,
+            type: historyType,
+            payload: fault,
+            response: responseData.vehicle,
+          });
+        }
+
         if (!isRunActive(runId) || controller.signal.aborted) {
+          addLog(
+            `Stage ${stageNum}: ${stage.name} Interrupted (Run #${runId})`,
+            isConfirmed
+              ? `Reset interrupted run after backend acknowledged fault on ${targetId}`
+              : `Reset interrupted run with unconfirmed response on ${targetId}`,
+            'warning',
+            0,
+            'ABORT',
+            stageNum
+          );
           return false;
         }
+
+        if (!isConfirmed) {
+          addLog(
+            `Stage ${stageNum}: ${stage.name} Unconfirmed`,
+            `Received incomplete fault confirmation payload for ${targetId}`,
+            'error',
+            0,
+            'ERR',
+            stageNum
+          );
+          showToast(`Stage ${stageNum} unconfirmed response`, 'error');
+          return false;
+        }
+
         addLog(
           `Stage ${stageNum}: ${stage.name}`,
           `HTTP 200 OK - ${stage.description}`,
@@ -555,15 +596,17 @@ export const ScenarioScreen: React.FC = () => {
           200,
           stageNum
         );
-        addInjectEntry({
-          vehicleId: targetId,
-          type: historyType,
-          payload: fault,
-          response: responseData.vehicle,
-        });
         return true;
       } catch (err: unknown) {
         if (!isRunActive(runId) || controller.signal.aborted) {
+          addLog(
+            `Stage ${stageNum}: ${stage.name} Interrupted (Run #${runId})`,
+            `Dispatched fault on ${targetId} aborted/unconfirmed after Reset`,
+            'warning',
+            0,
+            'ABORT',
+            stageNum
+          );
           return false;
         }
         const msg = err instanceof Error ? err.message : 'Request failed';
@@ -588,7 +631,7 @@ export const ScenarioScreen: React.FC = () => {
 
   /**
    * Executes multi-fault stress test concurrently with AbortController, runId fencing,
-   * and per-request history recording for partially accepted faults.
+   * strict response validation, and mutually exclusive confirmed/rejected/unconfirmed accounting.
    */
   const executeMultiInject = useCallback(
     async (targetId: string, stageNum: number, runId: number): Promise<boolean> => {
@@ -605,39 +648,52 @@ export const ScenarioScreen: React.FC = () => {
       engineStateRef.current.abortController = controller;
 
       try {
-        let confirmed = 0;
-        let rejected = 0;
-        let unconfirmed = 0;
         const attemptedLabels = faults.map(f => f.type);
 
-        // Distinguish explicit backend HTTP rejections (YaraApiError) from transport/timeout/abort/decode
-        // errors whose server-side mutation outcome is unknown (unconfirmed).
-        await Promise.allSettled(
-          faults.map(f =>
-            injectFault(targetId, f.req, undefined, undefined, {
-              signal: controller.signal,
-              timeoutMs: 8000,
-            })
-              .then(responseData => {
-                confirmed += 1;
-                addInjectEntry({
-                  vehicleId: targetId,
-                  type: f.type,
-                  payload: f.req,
-                  response: responseData.vehicle,
-                });
-                return responseData;
-              })
-              .catch((err: unknown) => {
-                if (err instanceof YaraApiError) {
-                  rejected += 1;
-                } else {
-                  unconfirmed += 1;
-                }
-                throw err;
-              })
-          )
+        // Each request resolves to exactly one mutually exclusive outcome:
+        // - confirmed: valid HTTP 200 FaultResponse with vehicle payload
+        // - rejected: explicit 4xx client/auth/validation rejection (excluding 408 timeout)
+        // - unconfirmed: 408/5xx gateway/timeout, network error, abort, or invalid/null response body
+        const outcomes = await Promise.all(
+          faults.map(async (f): Promise<'confirmed' | 'rejected' | 'unconfirmed'> => {
+            try {
+              const responseData = await injectFault(targetId, f.req, undefined, undefined, {
+                signal: controller.signal,
+                timeoutMs: 8000,
+              });
+              if (
+                !responseData ||
+                typeof responseData !== 'object' ||
+                responseData.ok !== true ||
+                !responseData.vehicle ||
+                typeof responseData.vehicle !== 'object'
+              ) {
+                return 'unconfirmed';
+              }
+              addInjectEntry({
+                vehicleId: targetId,
+                type: f.type,
+                payload: f.req,
+                response: responseData.vehicle,
+              });
+              return 'confirmed';
+            } catch (err: unknown) {
+              if (
+                err instanceof YaraApiError &&
+                err.status >= 400 &&
+                err.status < 500 &&
+                err.status !== 408
+              ) {
+                return 'rejected';
+              }
+              return 'unconfirmed';
+            }
+          })
         );
+
+        const confirmed = outcomes.filter(o => o === 'confirmed').length;
+        const rejected = outcomes.filter(o => o === 'rejected').length;
+        const unconfirmed = outcomes.filter(o => o === 'unconfirmed').length;
 
         if (!isRunActive(runId) || controller.signal.aborted) {
           addLog(

@@ -317,12 +317,47 @@ describe('honest DataSourceBadge display', () => {
 });
 
 describe('snapshot payload validation', () => {
-  it('rejects null and malformed payloads while accepting valid TransitSnapshot objects', () => {
+  it('rejects null and partial payloads while accepting a complete TransitSnapshot', () => {
     expect(isValidTransitSnapshot(null)).toBe(false);
     expect(isValidTransitSnapshot(undefined)).toBe(false);
     expect(isValidTransitSnapshot({})).toBe(false);
     expect(isValidTransitSnapshot({ vehicle: null, inbound: {} })).toBe(false);
     expect(isValidTransitSnapshot({ vehicle: {}, inbound: null })).toBe(false);
-    expect(isValidTransitSnapshot({ vehicle: { block_id: 'block_001' }, inbound: { T_total_sec: 120 } })).toBe(true);
+    expect(
+      isValidTransitSnapshot({ vehicle: { block_id: 'block_001' }, inbound: { T_total_sec: 120 } })
+    ).toBe(false);
+
+    const completeSnapshot = {
+      ts: 1735000000,
+      vehicle: {
+        vehicle_id: 'BUS-001',
+        lat: 13.03267,
+        lon: 80.20532,
+        leg: 'inbound' as const,
+        progress: 0.62,
+        source: 'kalman_estimated' as const,
+        data_source: 'simulated_kalman' as const,
+        trip_id: 'trip_001_ret',
+        block_id: 'block_001',
+      },
+      outbound: {
+        T_outbound_sec: 1500,
+      },
+      inbound: {
+        trip_id: 'trip_001_ret',
+        T_total_sec: 720,
+        T_outbound_sec: 0,
+        T_dwell_sec: 120,
+        T_inbound_sec: 600,
+        occupancy_band: 'SEATS_AVAILABLE' as const,
+      },
+      meta: {
+        eta_mode: 'deterministic_block_eta',
+        data_source: 'simulated_kalman' as const,
+        hour_of_day: 9,
+      },
+      event_log: [{ ts: '09:35:12', event: 'Kalman update', delta_sec: 0 }],
+    };
+    expect(isValidTransitSnapshot(completeSnapshot)).toBe(true);
   });
 });
