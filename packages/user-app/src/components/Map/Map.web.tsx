@@ -12,7 +12,7 @@ import {
   type MobileBasemapId,
 } from '@yara/shared/lib/basemaps';
 
-const CDN_REQUEST_TIMEOUT_MS = 8000;
+const CDN_REQUEST_TIMEOUT_MS = 5000;
 
 function hasValidCoords(lat?: number, lon?: number): boolean {
   return (
@@ -105,28 +105,22 @@ function loadScriptFromUrl(url: string, integrity: string): Promise<void> {
 }
 
 let leafletPromise: Promise<any> | null = null;
-let leafletCssPromise: Promise<void> | null = null;
 let leafletCssLoaded = false;
 
-function ensureLeafletStylesheet(): Promise<void> {
-  if (leafletCssLoaded) return Promise.resolve();
-  if (leafletCssPromise) return leafletCssPromise;
-  leafletCssPromise = (async () => {
-    let lastError: unknown = null;
-    for (const cdn of LEAFLET_CDN_SOURCES) {
-      if (leafletCssLoaded) return;
-      try {
-        await loadStylesheetFromUrl(`leaflet-css-${cdn.id}`, cdn.css, cdn.cssIntegrity);
-        leafletCssLoaded = true;
-        return;
-      } catch (err) {
-        lastError = err;
-      }
+async function ensureLeafletStylesheet(): Promise<void> {
+  if (leafletCssLoaded) return;
+  let lastError: unknown = null;
+  for (const cdn of LEAFLET_CDN_SOURCES) {
+    if (leafletCssLoaded) return;
+    try {
+      await loadStylesheetFromUrl(`leaflet-css-${cdn.id}`, cdn.css, cdn.cssIntegrity);
+      leafletCssLoaded = true;
+      return;
+    } catch (err) {
+      lastError = err;
     }
-    leafletCssPromise = null;
-    throw lastError ?? new Error('Unable to load Leaflet stylesheet from any CDN');
-  })();
-  return leafletCssPromise;
+  }
+  throw lastError ?? new Error('Unable to load Leaflet stylesheet from any CDN');
 }
 
 async function ensureLeafletScript(): Promise<any> {
@@ -157,19 +151,13 @@ function loadLeafletWithFallback(): Promise<any> {
       ensureLeafletStylesheet(),
       ensureLeafletScript(),
     ]);
-    if (scriptResult.status === 'fulfilled') {
-      if (cssResult.status === 'rejected') {
-        console.warn(
-          'Leaflet stylesheet CDNs unavailable; initializing map in degraded styling mode:',
-          cssResult.reason
-        );
-        // Allow future mounts or style selections to retry loading CSS.
-        leafletPromise = null;
-      }
+    if (cssResult.status === 'fulfilled' && scriptResult.status === 'fulfilled') {
       return scriptResult.value;
     }
     leafletPromise = null;
-    throw scriptResult.reason;
+    throw cssResult.status === 'rejected'
+      ? cssResult.reason
+      : (scriptResult as PromiseRejectedResult).reason;
   })();
 
   return leafletPromise;
@@ -201,6 +189,7 @@ export const Map: React.FC<MapViewProps> = ({
   const [basemapId, setBasemapId] = useState<MobileBasemapId>(DEFAULT_MOBILE_BASEMAP);
   const [mapReady, setMapReady] = useState<boolean>(false);
   const [fallbackLabel, setFallbackLabel] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [bootstrapAttempt, setBootstrapAttempt] = useState<number>(0);
 
   const latestPosRef = useRef({ vehicleLat, vehicleLon, userLat, userLon });
@@ -226,14 +215,9 @@ export const Map: React.FC<MapViewProps> = ({
     }).addTo(map);
 
     tileErrorCountRef.current = 0;
-    let layerLoadCount = 0;
     layer.on('tileload', () => {
       if (tileLayerRef.current !== layer) return;
       tileErrorCountRef.current = 0;
-      layerLoadCount += 1;
-      if (layerLoadCount >= 2 && triedStylesRef.current.size > 0) {
-        triedStylesRef.current.clear();
-      }
     });
     layer.on('tileerror', () => {
       if (tileLayerRef.current !== layer) return;
@@ -259,6 +243,7 @@ export const Map: React.FC<MapViewProps> = ({
     bootstrapInFlightRef.current = true;
 
     const init = async () => {
+      setLoadError(null);
       try {
         const L = await loadLeafletWithFallback();
         if (cancelled || !mapContainerRef.current || !L) return;
@@ -300,6 +285,9 @@ export const Map: React.FC<MapViewProps> = ({
         setMapReady(true);
       } catch (err) {
         console.warn('Leaflet map initialization error:', err);
+        if (!cancelled) {
+          setLoadError('Map assets unavailable. Check connection and retry.');
+        }
       } finally {
         bootstrapInFlightRef.current = false;
       }
@@ -507,14 +495,14 @@ export const Map: React.FC<MapViewProps> = ({
 
   const activeBasemap = getMobileBasemap(basemapId);
 
+  const handleRetryBootstrap = () => {
+    if (mapInstanceRef.current || bootstrapInFlightRef.current) return;
+    setBootstrapAttempt((attempt) => attempt + 1);
+  };
+
   const handleSelectStyle = (id: MobileBasemapId) => {
     triedStylesRef.current.clear();
     setFallbackLabel(null);
-    if (!leafletCssLoaded) {
-      ensureLeafletStylesheet().catch(() => {
-        // Degraded styling mode remains active until a stylesheet CDN responds
-      });
-    }
     if (!mapInstanceRef.current && !bootstrapInFlightRef.current) {
       setBasemapId(id);
       setBootstrapAttempt((attempt) => attempt + 1);
@@ -591,6 +579,42 @@ export const Map: React.FC<MapViewProps> = ({
           </span>
         )}
       </div>
+      {loadError && !mapReady && (
+        <div
+          role="alert"
+          style={{
+            position: 'absolute',
+            inset: 0,
+            zIndex: 850,
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 10,
+            padding: 16,
+            background: 'rgba(246,244,235,0.94)',
+            textAlign: 'center',
+          }}
+        >
+          <span style={{ fontSize: 12, fontWeight: 700, color: '#334155' }}>{loadError}</span>
+          <button
+            type="button"
+            onClick={handleRetryBootstrap}
+            style={{
+              border: 'none',
+              borderRadius: 8,
+              padding: '8px 14px',
+              fontSize: 12,
+              fontWeight: 800,
+              cursor: 'pointer',
+              background: '#f7a501',
+              color: '#0f172a',
+            }}
+          >
+            Retry Map
+          </button>
+        </div>
+      )}
       <div
         style={{
           position: 'absolute',
