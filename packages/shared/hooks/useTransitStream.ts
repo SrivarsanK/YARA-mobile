@@ -1,60 +1,50 @@
 // packages/shared/hooks/useTransitStream.ts
+// Connects to yara-core GET /api/v1/stream with AsyncStorage offline cache and honest degraded status.
+// Keeps displayed-snapshot freshness (isOfflineCached) strictly separate from SSE transport open state.
+
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { Platform } from 'react-native';
-import type { TransitSnapshot } from '../lib/types';
+import type { DataSource, TransitSnapshot } from '../lib/types';
 import {
   API_BASE_URL,
-  BLOCK_ID,
+  IS_API_CONFIGURED,
   SSE_RECONNECT_DELAY_MS,
   SSE_MAX_RECONNECT_ATTEMPTS,
 } from '../lib/constants';
+import { CACHE_KEYS, loadCachedValue, saveCachedValue, scopedCacheKey } from '../lib/offlineCache';
+import { isValidTransitSnapshot } from '../lib/snapshot';
 
 export interface UseTransitStreamResult {
-  data: TransitSnapshot;
+  data: TransitSnapshot | null;
   isConnected: boolean;
-  error: string | null;
+  isReconnecting: boolean;
+  isDegraded: boolean;
+  isConfigured: boolean;
+  isOfflineCached: boolean;
+  /** @deprecated Prefer isOfflineCached / isDegraded */
   isMockFallback: boolean;
+  dataSource: DataSource;
+  lastCachedAt: number | null;
+  error: string | null;
   reconnectAttempts: number;
+  reconnect: () => void;
 }
 
-const DEFAULT_MOCK: TransitSnapshot = {
-  ts: Math.floor(Date.now() / 1000),
-  vehicle: {
-    lat: 13.0302,
-    lon: 80.1806,
-    leg: 'outbound',
-    progress: 0.45,
-    source: 'gnss',
-    trip_id: 'trip_outbound_1',
-    block_id: BLOCK_ID,
-  },
-  outbound: {
-    T_outbound_sec: 420,
-  },
-  inbound: {
-    trip_id: 'trip_inbound_1',
-    T_total_sec: 720,
-    T_outbound_sec: 420,
-    T_dwell_sec: 180,
-    T_inbound_sec: 120,
-    occupancy_band: 'SEATS_AVAILABLE',
-  },
-  event_log: [
-    {
-      ts: new Date().toLocaleTimeString('en-US', { hour12: false }),
-      event: `System initialized — ${BLOCK_ID} active`,
-      delta_sec: 0,
-    },
-  ],
-};
+interface NativeEventSourceInstance {
+  addEventListener: (event: string, listener: (e: { type?: string; data?: string }) => void) => void;
+  removeAllEventListeners?: () => void;
+  close?: () => void;
+}
 
-function getNativeEventSource() {
+type NativeEventSourceCtor = new (url: string) => NativeEventSourceInstance;
+
+function getNativeEventSource(): NativeEventSourceCtor | null {
   if (Platform.OS !== 'web') {
     try {
-      // Dynamic require so Metro web bundle never evaluates 'react-native-sse'
-      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      // Dynamic require keeps web bundle free of react-native-sse
+      // eslint-disable-next-line @typescript-eslint/no-require-imports
       const RNSSE = require('react-native-sse');
-      return RNSSE.default || RNSSE;
+      return (RNSSE.default || RNSSE) as NativeEventSourceCtor;
     } catch {
       return null;
     }
@@ -63,55 +53,132 @@ function getNativeEventSource() {
 }
 
 export function useTransitStream(): UseTransitStreamResult {
-  const [data, setData] = useState<TransitSnapshot>(DEFAULT_MOCK);
+  const [data, setData] = useState<TransitSnapshot | null>(null);
   const [isConnected, setIsConnected] = useState<boolean>(false);
-  const [error, setError] = useState<string | null>(null);
-  const [isMockFallback, setIsMockFallback] = useState<boolean>(false);
+  const [isReconnecting, setIsReconnecting] = useState<boolean>(IS_API_CONFIGURED);
+  const [isOfflineCached, setIsOfflineCached] = useState<boolean>(false);
+  const [lastCachedAt, setLastCachedAt] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(
+    IS_API_CONFIGURED ? null : 'Set EXPO_PUBLIC_API_URL to connect to yara-core.'
+  );
   const [reconnectAttempts, setReconnectAttempts] = useState<number>(0);
 
-  const esRef = useRef<any>(null);
+  const esRef = useRef<EventSource | NativeEventSourceInstance | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectAttemptsRef = useRef<number>(0);
+  const hasLiveMessageRef = useRef<boolean>(false);
+  const hasDataRef = useRef<boolean>(false);
+
+  // Hydrate last known snapshot from offline cache scoped to current backend deployment
+  useEffect(() => {
+    let active = true;
+    if (!IS_API_CONFIGURED || !API_BASE_URL) {
+      return () => {
+        active = false;
+      };
+    }
+    const cacheKey = scopedCacheKey(CACHE_KEYS.TRANSIT_SNAPSHOT, API_BASE_URL);
+    loadCachedValue<TransitSnapshot>(cacheKey).then((cached) => {
+      if (active && cached && isValidTransitSnapshot(cached.value) && !hasLiveMessageRef.current) {
+        hasDataRef.current = true;
+        setData(cached.value);
+        setLastCachedAt(cached.cachedAt);
+        setIsOfflineCached(true);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  }, []);
+
+  const closeCurrent = useCallback(() => {
+    const current = esRef.current;
+    if (!current) return;
+    if ('removeAllEventListeners' in current && typeof current.removeAllEventListeners === 'function') {
+      current.removeAllEventListeners();
+    }
+    if (typeof current.close === 'function') {
+      current.close();
+    }
+    esRef.current = null;
+  }, []);
 
   const connectSSE = useCallback(() => {
-    // Clean up existing connection if open
-    if (esRef.current) {
-      if (typeof esRef.current.removeAllEventListeners === 'function') {
-        esRef.current.removeAllEventListeners();
-      }
-      if (typeof esRef.current.close === 'function') {
-        esRef.current.close();
-      }
-      esRef.current = null;
+    clearReconnectTimer();
+    closeCurrent();
+
+    if (!IS_API_CONFIGURED || !API_BASE_URL) {
+      setIsConnected(false);
+      setIsReconnecting(false);
+      setError('Backend URL not configured (EXPO_PUBLIC_API_URL is unset).');
+      return;
     }
+
+    setIsConnected(false);
+    setIsReconnecting(true);
+    const streamUrl = `${API_BASE_URL}/api/v1/stream`;
+
+    const handleSnapshot = (raw: string) => {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        if (!isValidTransitSnapshot(parsed)) {
+          setError('Received malformed telemetry payload from yara-core.');
+          return;
+        }
+        hasLiveMessageRef.current = true;
+        hasDataRef.current = true;
+        setData(parsed);
+        setIsConnected(true);
+        setIsReconnecting(false);
+        setIsOfflineCached(false);
+        setError(null);
+        reconnectAttemptsRef.current = 0;
+        setReconnectAttempts(0);
+        const now = Date.now();
+        setLastCachedAt(now);
+        void saveCachedValue(scopedCacheKey(CACHE_KEYS.TRANSIT_SNAPSHOT, API_BASE_URL), parsed, now);
+      } catch {
+        setError('Received malformed telemetry payload from yara-core.');
+      }
+    };
+
+    const handleStreamOpen = () => {
+      reconnectAttemptsRef.current = 0;
+      setReconnectAttempts(0);
+      setIsConnected(true);
+      setIsReconnecting(false);
+      setError(null);
+      // Do NOT clear isOfflineCached here: only a fresh validated snapshot promotes displayed data to live.
+    };
 
     const handleConnectionFailure = (errMsg: string) => {
       setIsConnected(false);
+      closeCurrent();
+      clearReconnectTimer();
 
-      if (esRef.current) {
-        if (typeof esRef.current.removeAllEventListeners === 'function') {
-          esRef.current.removeAllEventListeners();
-        }
-        if (typeof esRef.current.close === 'function') {
-          esRef.current.close();
-        }
-        esRef.current = null;
-      }
-
-      if (reconnectTimerRef.current) {
-        clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
+      // Mark retained non-null snapshot as offline/stale immediately upon disconnect; never mark null data cached.
+      if (hasDataRef.current) {
+        setIsOfflineCached(true);
+      } else {
+        setIsOfflineCached(false);
       }
 
       if (reconnectAttemptsRef.current < SSE_MAX_RECONNECT_ATTEMPTS) {
         reconnectAttemptsRef.current += 1;
         setReconnectAttempts(reconnectAttemptsRef.current);
+        setIsReconnecting(true);
+        setError(`Reconnecting to yara-core (${reconnectAttemptsRef.current}/${SSE_MAX_RECONNECT_ATTEMPTS})...`);
         reconnectTimerRef.current = setTimeout(connectSSE, SSE_RECONNECT_DELAY_MS);
       } else {
-        setIsMockFallback(true);
-        setError(errMsg || 'Max reconnect attempts reached. Using mock fallback.');
-        setData(DEFAULT_MOCK);
-        setReconnectAttempts(SSE_MAX_RECONNECT_ATTEMPTS);
+        setIsReconnecting(false);
+        setError(errMsg);
       }
     };
 
@@ -121,106 +188,81 @@ export function useTransitStream(): UseTransitStreamResult {
 
     try {
       if (isWeb && hasBrowserEventSource) {
-        // Web Platform: use native browser window.EventSource
-        const es = new window.EventSource(`${API_BASE_URL}/stream`);
+        const es = new window.EventSource(streamUrl);
         esRef.current = es;
 
-        es.onopen = () => {
-          reconnectAttemptsRef.current = 0;
-          setReconnectAttempts(0);
-          setIsConnected(true);
-          setIsMockFallback(false);
-          setError(null);
-        };
+        es.onopen = handleStreamOpen;
 
         es.onmessage = (event: MessageEvent) => {
-          if (event.data) {
-            try {
-              const parsed = JSON.parse(event.data) as TransitSnapshot;
-              setData(parsed);
-              setIsConnected(true);
-              setIsMockFallback(false);
-              setError(null);
-            } catch (err) {
-              console.error('[useTransitStream] Failed to parse SSE payload', err);
-            }
+          if (typeof event.data === 'string' && event.data) {
+            handleSnapshot(event.data);
           }
         };
 
         es.onerror = () => {
-          handleConnectionFailure('Max reconnect attempts reached. Using mock fallback.');
+          handleConnectionFailure('Disconnected from yara-core stream. Showing last cached data if available.');
         };
       } else {
-        // Native Platform (iOS/Android): use react-native-sse
         const NativeEventSource = getNativeEventSource();
         if (!NativeEventSource) {
-          handleConnectionFailure('Native SSE transport unavailable');
+          handleConnectionFailure('Native SSE transport unavailable on this runtime.');
           return;
         }
 
-        const es = new NativeEventSource(`${API_BASE_URL}/stream`);
+        const es = new NativeEventSource(streamUrl);
         esRef.current = es;
 
-        const handleOpen = () => {
-          reconnectAttemptsRef.current = 0;
-          setReconnectAttempts(0);
-          setIsConnected(true);
-          setIsMockFallback(false);
-          setError(null);
-        };
+        es.addEventListener('open', handleStreamOpen);
 
-        const handleMessage = (event: any) => {
-          if (event.type === 'message' && event.data) {
-            try {
-              const parsed = JSON.parse(event.data) as TransitSnapshot;
-              setData(parsed);
-              setIsConnected(true);
-              setIsMockFallback(false);
-              setError(null);
-            } catch (err) {
-              console.error('[useTransitStream] Failed to parse SSE payload', err);
-            }
+        es.addEventListener('message', (event) => {
+          if (event.type === 'message' && typeof event.data === 'string' && event.data) {
+            handleSnapshot(event.data);
           }
-        };
+        });
 
-        const handleError = () => {
-          handleConnectionFailure('Max reconnect attempts reached. Using mock fallback.');
-        };
-
-        es.addEventListener('open', handleOpen);
-        es.addEventListener('message', handleMessage);
-        es.addEventListener('error', handleError);
+        es.addEventListener('error', () => {
+          handleConnectionFailure('Disconnected from yara-core stream. Showing last cached data if available.');
+        });
       }
-    } catch (err) {
-      handleConnectionFailure('Failed to establish SSE connection. Using mock fallback.');
+    } catch {
+      handleConnectionFailure('Failed to open SSE stream to yara-core.');
     }
-  }, []);
+  }, [clearReconnectTimer, closeCurrent]);
+
+  const reconnect = useCallback(() => {
+    clearReconnectTimer();
+    reconnectAttemptsRef.current = 0;
+    setReconnectAttempts(0);
+    setError(null);
+    connectSSE();
+  }, [clearReconnectTimer, connectSSE]);
 
   useEffect(() => {
     connectSSE();
 
     return () => {
-      if (esRef.current) {
-        if (typeof esRef.current.removeAllEventListeners === 'function') {
-          esRef.current.removeAllEventListeners();
-        }
-        if (typeof esRef.current.close === 'function') {
-          esRef.current.close();
-        }
-        esRef.current = null;
-      }
-      if (reconnectTimerRef.current) {
-        clearTimeout(reconnectTimerRef.current);
-        reconnectTimerRef.current = null;
-      }
+      closeCurrent();
+      clearReconnectTimer();
     };
-  }, [connectSSE]);
+  }, [connectSSE, closeCurrent, clearReconnectTimer]);
+
+  const dataSource: DataSource =
+    data?.meta?.data_source ??
+    data?.vehicle?.data_source ??
+    (IS_API_CONFIGURED ? 'simulated_kalman' : 'unconfigured');
 
   return {
     data,
     isConnected,
+    isReconnecting,
+    isDegraded: !isConnected || isOfflineCached || Boolean(error),
+    isConfigured: IS_API_CONFIGURED,
+    isOfflineCached,
+    isMockFallback: isOfflineCached,
+    dataSource,
+    lastCachedAt,
     error,
-    isMockFallback,
     reconnectAttempts,
+    reconnect,
   };
 }

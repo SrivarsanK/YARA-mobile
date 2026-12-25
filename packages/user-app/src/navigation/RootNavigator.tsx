@@ -47,7 +47,7 @@ const RootStack: React.FC = () => (
 export const RootNavigator: React.FC = () => (
   <SafeAreaProvider>
     <NavigationContainer>
-      <StatusBar barStyle="light-content" backgroundColor={colors.bg.dark} />
+      <StatusBar barStyle="light-content" />
       <RootStack />
     </NavigationContainer>
   </SafeAreaProvider>

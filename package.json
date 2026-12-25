@@ -1,10 +1,19 @@
 {
   "name": "yara-mobile",
   "private": true,
-  "workspaces": ["packages/*"],
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "user-app": "npm -w packages/user-app run start",
     "admin-app": "npm -w packages/admin-app run start",
-    "typecheck": "npm -w packages/shared run typecheck && npm -w packages/user-app run typecheck && npm -w packages/admin-app run typecheck"
+    "typecheck": "npm -w packages/shared run typecheck && npm -w packages/user-app run typecheck && npm -w packages/admin-app run typecheck",
+    "lint": "node scripts/lint-hygiene.mjs",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "typescript": "~6.0.3",
+    "vite": "^8.2.5",
+    "vitest": "^5.1.2"
   }
 }

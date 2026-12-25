@@ -1,14 +1,18 @@
 // packages/user-app/src/components/LiveMapHeader.tsx
 import React from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, TextInput } from 'react-native';
-import { MapPin, ChevronDown, Navigation, Search, Mic } from 'lucide-react-native';
+import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
+import { MapPin, ChevronDown, Search, Mic } from 'lucide-react-native';
 import type { AgencyPreset } from '@yara/shared/lib/agencies';
+import type { DataSource } from '@yara/shared/lib/types';
+import { DataSourceBadge } from '@yara/shared/components/DataSourceBadge';
 import { YaraAnimatedLogo } from './YaraAnimatedLogo';
 
 interface LiveMapHeaderProps {
   selectedAgency: AgencyPreset;
   isConnected: boolean;
+  isOfflineCached?: boolean;
   isMockFallback?: boolean;
+  dataSource?: DataSource;
   reconnectAttempts?: number;
   error?: string | null;
   onOpenAgencySelector: () => void;
@@ -20,69 +24,25 @@ interface LiveMapHeaderProps {
 
 export const LiveMapHeader: React.FC<LiveMapHeaderProps> = ({
   selectedAgency,
-  isConnected,
+  isOfflineCached = false,
   isMockFallback = false,
-  reconnectAttempts = 0,
-  error: _error,
+  dataSource = 'simulated_kalman',
   onOpenAgencySelector,
   onSearchPress,
-  routeCode = 'S26',
-  legStateText,
-  userLocationActive = false,
 }) => {
-  const statusConfig = (() => {
-    if (isConnected) {
-      return {
-        text: '1Hz Live Pipeline',
-        dotColor: '#10B981',
-        textColor: '#065F46',
-        pillStyle: styles.statusPillLive,
-      };
-    }
-    if (isMockFallback || reconnectAttempts >= 5) {
-      return {
-        text: 'Mock Feed',
-        dotColor: '#EF4444',
-        textColor: '#991B1B',
-        pillStyle: styles.statusPillMock,
-      };
-    }
-    if (reconnectAttempts > 0) {
-      return {
-        text: `Reconnecting ${reconnectAttempts}/5`,
-        dotColor: '#F59E0B',
-        textColor: '#92400E',
-        pillStyle: styles.statusPillReconnecting,
-      };
-    }
-    return {
-      text: 'Connecting...',
-      dotColor: '#3B82F6',
-      textColor: '#1E40AF',
-      pillStyle: styles.statusPillConnecting,
-    };
-  })();
-
   return (
     <View style={styles.container}>
-      {/* Top Navbar Row */}
       <View style={styles.topRow}>
-        {/* YARA Logo */}
         <View style={styles.logoWrapper}>
           <YaraAnimatedLogo width={110} height={36} animate={true} />
         </View>
 
-        {/* Right Action Items */}
         <View style={styles.rightActions}>
-          {/* 1Hz Live Pipeline / Status pill */}
-          <View style={[styles.statusPill, statusConfig.pillStyle]}>
-            <View style={[styles.statusDot, { backgroundColor: statusConfig.dotColor }]} />
-            <Text style={[styles.statusText, { color: statusConfig.textColor }]}>
-              {statusConfig.text}
-            </Text>
-          </View>
+          <DataSourceBadge
+            dataSource={dataSource}
+            isOfflineCached={isOfflineCached || isMockFallback}
+          />
 
-          {/* Agency / City Selector button */}
           <TouchableOpacity
             activeOpacity={0.7}
             style={styles.agencyButton}
@@ -95,7 +55,6 @@ export const LiveMapHeader: React.FC<LiveMapHeaderProps> = ({
         </View>
       </View>
 
-      {/* Search Input Bar (Matches Web Home view) */}
       <TouchableOpacity
         activeOpacity={0.8}
         style={styles.searchBar}
@@ -120,7 +79,6 @@ const styles = StyleSheet.create({
     borderBottomWidth: 1,
     borderBottomColor: '#E2E8F0',
     gap: 10,
-    boxShadow: '0 2px 6px rgba(0, 0, 0, 0.04)',
     zIndex: 20,
   },
   topRow: {
@@ -136,40 +94,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-  },
-  statusPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderRadius: 14,
-    borderWidth: 1,
-  },
-  statusPillLive: {
-    backgroundColor: '#ECFDF5',
-    borderColor: '#A7F3D0',
-  },
-  statusPillReconnecting: {
-    backgroundColor: '#FEF3C7',
-    borderColor: '#FDE68A',
-  },
-  statusPillConnecting: {
-    backgroundColor: '#EFF6FF',
-    borderColor: '#BFDBFE',
-  },
-  statusPillMock: {
-    backgroundColor: '#FEF2F2',
-    borderColor: '#FECDD3',
-  },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  statusText: {
-    fontSize: 10,
-    fontWeight: '800',
   },
   agencyButton: {
     flexDirection: 'row',
@@ -197,7 +121,6 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    boxShadow: '0 1px 4px rgba(0, 0, 0, 0.03)',
   },
   searchPlaceholder: {
     flex: 1,

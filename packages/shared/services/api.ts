@@ -1,73 +1,377 @@
-// packages/shared/services/api.ts — REST client for all CH-3 + CH-1 endpoints
-import { API_BASE_URL, SIM_BASE_URL } from "../lib/constants";
-import type { NeonRoute, NeonStop, BusArrival, VehicleTelemetry, DelayRequest, DropoutRequest, CrowdSpikeRequest } from "../lib/types";
+// packages/shared/services/api.ts
+// Unified REST client aligned 100% with crates/yara-core /api/v1/* and /health endpoints.
+// Enforces bounded request deadlines, AbortSignal cancellation, and typed error propagation.
 
-const jsonHeaders = { "Content-Type": "application/json" };
+import { apiUrl } from '../lib/constants';
+import type {
+  BlockSummary,
+  BusArrival,
+  CrowdSpikeRequest,
+  DelayRequest,
+  DropoutRequest,
+  FaultRequest,
+  FaultResponse,
+  KioskResponse,
+  NeonRoute,
+  NeonStop,
+  RoutesResponse,
+  StopArrivalsResponse,
+  SystemHealth,
+  TransitSnapshot,
+  VehicleTelemetry,
+  VehiclesListResponse,
+} from '../lib/types';
 
-async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, { headers: jsonHeaders, ...options });
-  if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
-  return res.json();
+export const DEFAULT_REQUEST_TIMEOUT_MS = 8000;
+
+export interface RequestOptions {
+  signal?: AbortSignal;
+  timeoutMs?: number;
 }
 
-// CH-3 ETA Engine
-export async function getETA(): Promise<any> {
-  return fetchJson(`${API_BASE_URL}/eta`);
+export class YaraApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.name = 'YaraApiError';
+    this.status = status;
+    this.code = code;
+  }
 }
 
-export async function getRoutes(page = 1, limit = 50): Promise<{ routes: NeonRoute[]; total: number; page: number; totalPages: number }> {
-  return fetchJson(`${API_BASE_URL}/api/routes?page=${page}&limit=${limit}`);
+interface StructuredErrorBody {
+  error?: { code?: string; message?: string };
 }
 
-export async function searchRoutes(q: string): Promise<NeonRoute[]> {
-  return fetchJson(`${API_BASE_URL}/api/routes/search?q=${encodeURIComponent(q)}`);
+async function fetchJson<T>(
+  path: string,
+  options?: RequestInit,
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<T> {
+  const url = apiUrl(path, baseUrl);
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...((options?.headers as Record<string, string> | undefined) ?? {}),
+  };
+
+  const controller = new AbortController();
+  const timeoutMs = reqOptions?.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const externalSignal = reqOptions?.signal ?? options?.signal ?? undefined;
+
+  const onExternalAbort = () => {
+    controller.abort(externalSignal?.reason);
+  };
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort(externalSignal.reason);
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
+
+  if (timeoutMs > 0 && !controller.signal.aborted) {
+    timer = setTimeout(() => {
+      controller.abort(new Error(`Request timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+  }
+
+  try {
+    const res = await fetch(url, {
+      ...options,
+      headers,
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      let code = `HTTP_${res.status}`;
+      let message = `HTTP ${res.status} ${res.statusText || 'Request failed'}`.trim();
+      try {
+        const body = (await res.json()) as StructuredErrorBody;
+        if (body?.error?.code) code = body.error.code;
+        if (body?.error?.message) message = body.error.message;
+      } catch {
+        // non-JSON error body
+      }
+      throw new YaraApiError(res.status, code, message);
+    }
+    return (await res.json()) as T;
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  }
 }
 
-export async function getRouteStops(routeId: string, direction = 0): Promise<NeonStop[]> {
-  return fetchJson(`${API_BASE_URL}/api/routes/${routeId}/stops?direction=${direction}`);
+function adminHeaders(adminToken?: string): Record<string, string> {
+  const token = adminToken?.trim();
+  if (token) {
+    return { 'X-Admin-Token': token };
+  }
+  return {};
 }
 
-export async function searchStops(q: string): Promise<NeonStop[]> {
-  return fetchJson(`${API_BASE_URL}/api/stops/search?q=${encodeURIComponent(q)}`);
+// Health & System Status
+export async function getSystemHealth(
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<SystemHealth> {
+  return fetchJson<SystemHealth>('/health', undefined, baseUrl, reqOptions);
 }
 
-export async function getNearbyStops(lat: number, lon: number, limit = 5): Promise<{ stop: NeonStop; distance_m: number; arrivals: BusArrival[] }[]> {
-  return fetchJson(`${API_BASE_URL}/api/stops/nearby?lat=${lat}&lon=${lon}&limit=${limit}`);
+export async function getSimHealth(
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<SystemHealth> {
+  return getSystemHealth(baseUrl, reqOptions);
 }
 
-export async function getModelInfo(): Promise<any> {
-  return fetchJson(`${API_BASE_URL}/model/info`);
+// ETA & Block Telemetry
+export async function getETA(
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<TransitSnapshot> {
+  return fetchJson<TransitSnapshot>('/api/v1/eta', undefined, baseUrl, reqOptions);
 }
 
-export async function getNetworkStats(): Promise<any> {
-  return fetchJson(`${API_BASE_URL}/routes`);
+export async function getBlocks(
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<BlockSummary[]> {
+  return fetchJson<BlockSummary[]>('/api/v1/blocks', undefined, baseUrl, reqOptions);
 }
 
-// CH-1 Simulator
-export async function getSimHealth(): Promise<any> {
-  return fetchJson(`${SIM_BASE_URL}/health`);
+// Vehicles & City Feeds
+export async function getVehiclesList(
+  city?: 'sim' | 'delhi' | 'chennai' | 'all',
+  limit?: number,
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<VehiclesListResponse> {
+  const params = new URLSearchParams();
+  if (city) params.set('city', city);
+  if (limit && limit > 0) params.set('limit', String(limit));
+  const qs = params.toString();
+  return fetchJson<VehiclesListResponse>(
+    `/api/v1/vehicles${qs ? `?${qs}` : ''}`,
+    undefined,
+    baseUrl,
+    reqOptions
+  );
 }
 
-export async function getVehicles(): Promise<VehicleTelemetry[]> {
-  return fetchJson(`${SIM_BASE_URL}/vehicles`);
+export async function getVehicles(
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<VehicleTelemetry[]> {
+  const res = await getVehiclesList('sim', undefined, baseUrl, reqOptions);
+  return res.vehicles;
 }
 
-export async function getVehicle(id: string): Promise<VehicleTelemetry> {
-  return fetchJson(`${SIM_BASE_URL}/vehicles/${id}`);
+export async function getVehicle(
+  id: string,
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<VehicleTelemetry> {
+  return fetchJson<VehicleTelemetry>(
+    `/api/v1/vehicles/${encodeURIComponent(id)}`,
+    undefined,
+    baseUrl,
+    reqOptions
+  );
 }
 
-export async function getBlocks(): Promise<any> {
-  return fetchJson(`${SIM_BASE_URL}/blocks`);
+// Canonical Fault Injection (POST /api/v1/vehicles/{id}/fault)
+export async function injectFault(
+  vehicleId: string,
+  fault: FaultRequest,
+  adminToken?: string,
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<FaultResponse> {
+  return fetchJson<FaultResponse>(
+    `/api/v1/vehicles/${encodeURIComponent(vehicleId)}/fault`,
+    {
+      method: 'POST',
+      headers: adminHeaders(adminToken),
+      body: JSON.stringify(fault),
+    },
+    baseUrl,
+    reqOptions
+  );
 }
 
-export async function injectDelay(vehicleId: string, body: DelayRequest): Promise<VehicleTelemetry> {
-  return fetchJson(`${SIM_BASE_URL}/vehicles/${vehicleId}/delay`, { method: "POST", body: JSON.stringify(body) });
+export async function injectDelay(
+  vehicleId: string,
+  body: DelayRequest,
+  adminToken?: string,
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<VehicleTelemetry> {
+  const res = await injectFault(
+    vehicleId,
+    { kind: 'delay', seconds: body.seconds },
+    adminToken,
+    baseUrl,
+    reqOptions
+  );
+  return res.vehicle;
 }
 
-export async function injectDropout(vehicleId: string, body: DropoutRequest): Promise<VehicleTelemetry> {
-  return fetchJson(`${SIM_BASE_URL}/vehicles/${vehicleId}/gnss-dropout`, { method: "POST", body: JSON.stringify(body) });
+export async function injectDropout(
+  vehicleId: string,
+  body: DropoutRequest,
+  adminToken?: string,
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<VehicleTelemetry> {
+  const res = await injectFault(
+    vehicleId,
+    { kind: 'gnss_dropout', duration_s: body.duration_s },
+    adminToken,
+    baseUrl,
+    reqOptions
+  );
+  return res.vehicle;
 }
 
-export async function injectCrowdSpike(vehicleId: string, body: CrowdSpikeRequest): Promise<VehicleTelemetry> {
-  return fetchJson(`${SIM_BASE_URL}/vehicles/${vehicleId}/crowd-spike`, { method: "POST", body: JSON.stringify(body) });
+export async function injectCrowdSpike(
+  vehicleId: string,
+  body: CrowdSpikeRequest,
+  adminToken?: string,
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<VehicleTelemetry> {
+  const res = await injectFault(
+    vehicleId,
+    { kind: 'crowd_spike', band: body.band, duration_s: body.duration_s },
+    adminToken,
+    baseUrl,
+    reqOptions
+  );
+  return res.vehicle;
 }
+
+export async function resetPipeline(
+  adminToken?: string,
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<{ ok: boolean; snapshot: TransitSnapshot }> {
+  return fetchJson<{ ok: boolean; snapshot: TransitSnapshot }>(
+    '/api/v1/reset',
+    {
+      method: 'POST',
+      headers: adminHeaders(adminToken),
+    },
+    baseUrl,
+    reqOptions
+  );
+}
+
+// Routes, Stops, Arrivals & Kiosk
+export async function getRoutes(
+  page = 1,
+  limit = 50,
+  q?: string,
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<RoutesResponse & { totalPages: number }> {
+  const params = new URLSearchParams({ page: String(page), limit: String(limit) });
+  if (q && q.trim()) params.set('q', q.trim());
+  const data = await fetchJson<RoutesResponse>(
+    `/api/v1/routes?${params.toString()}`,
+    undefined,
+    baseUrl,
+    reqOptions
+  );
+  return { ...data, totalPages: data.pages };
+}
+
+export async function searchRoutes(
+  q: string,
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<NeonRoute[]> {
+  if (!q.trim()) return [];
+  const data = await getRoutes(1, 20, q, baseUrl, reqOptions);
+  return data.routes;
+}
+
+export async function getRouteStops(
+  routeId: string,
+  direction = 0,
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<NeonStop[]> {
+  const data = await fetchJson<{ stops: NeonStop[] }>(
+    `/api/v1/routes/${encodeURIComponent(routeId)}/stops?direction=${direction}`,
+    undefined,
+    baseUrl,
+    reqOptions
+  );
+  return data.stops ?? [];
+}
+
+export async function searchStops(
+  q: string,
+  limit = 20,
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<NeonStop[]> {
+  if (!q.trim()) return [];
+  const data = await fetchJson<{ stops: NeonStop[] }>(
+    `/api/v1/stops/search?q=${encodeURIComponent(q)}&limit=${limit}`,
+    undefined,
+    baseUrl,
+    reqOptions
+  );
+  return data.stops ?? [];
+}
+
+export async function getNearbyStops(
+  lat: number,
+  lon: number,
+  limit = 5,
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<NeonStop[]> {
+  const data = await fetchJson<{ stops: NeonStop[] }>(
+    `/api/v1/stops/nearby?lat=${lat}&lon=${lon}&limit=${limit}`,
+    undefined,
+    baseUrl,
+    reqOptions
+  );
+  return data.stops ?? [];
+}
+
+export async function getStopArrivals(
+  stopId: string,
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<StopArrivalsResponse> {
+  return fetchJson<StopArrivalsResponse>(
+    `/api/v1/stops/${encodeURIComponent(stopId)}/arrivals`,
+    undefined,
+    baseUrl,
+    reqOptions
+  );
+}
+
+export async function getKioskData(
+  stopId: string,
+  baseUrl?: string,
+  reqOptions?: RequestOptions
+): Promise<KioskResponse> {
+  return fetchJson<KioskResponse>(
+    `/api/v1/kiosk/${encodeURIComponent(stopId)}`,
+    undefined,
+    baseUrl,
+    reqOptions
+  );
+}
+
+export type { BusArrival };

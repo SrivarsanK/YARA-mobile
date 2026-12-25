@@ -42,6 +42,8 @@ import {
 } from 'lucide-react-native';
 import {
   API_BASE_URL,
+  getRoutes,
+  getSystemHealth,
   colors,
   typography,
 } from '@yara/shared';
@@ -51,6 +53,7 @@ import type {
   BusArrival,
   TransitSnapshot,
   OccupancyBand,
+  SystemHealth,
 } from '@yara/shared';
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -288,63 +291,6 @@ const MOCK_LIVE_SNAPSHOT: TransitSnapshot = {
     { ts: '09:34:45', event: 'Dwell recovery applied (-60s buffer adjustment)', delta_sec: -60 },
     { ts: '09:32:00', event: 'Departed terminal Valasaravakkam on inbound leg', delta_sec: 0 },
     { ts: '09:28:10', event: 'Outbound trip completed, entered dwell state', delta_sec: 0 },
-  ],
-};
-
-const MOCK_MODEL_INFO: ModelInfoData = {
-  model_name: 'YARA-GBDT-Kalman-ETA',
-  model_version: '2.4.1-sih2026',
-  algorithm: 'LightGBM Regressor + Kalman State Fusion',
-  framework: 'Python 3.11 / LightGBM 4.3 / NumPy / SciPy',
-  status: 'ONLINE & SERVING',
-  last_trained: '2026-08-20T14:30:00Z',
-  training_samples: 48250,
-  features_count: 14,
-  metrics: {
-    mae_seconds: 24.3,
-    rmse_seconds: 38.6,
-    r2_score: 0.942,
-    mape_percent: 4.8,
-    median_abs_error: 18.2,
-  },
-  feature_importances: [
-    { feature: 'distance_to_dest_m', importance: 0.342, description: 'Spatial corridor distance remaining' },
-    { feature: 'kalman_rolling_speed_kmh', importance: 0.238, description: '1D Kalman filtered velocity estimation' },
-    { feature: 'dwell_buffer_sec', importance: 0.175, description: 'Compounding scheduled dwell recovery' },
-    { feature: 'time_of_day_cos_sin', importance: 0.134, description: 'Cyclic rush-hour traffic modeling' },
-    { feature: 'occupancy_crowd_factor', importance: 0.111, description: 'Passenger boarding delay multiplier' },
-  ],
-  hyperparameters: {
-    learning_rate: 0.05,
-    num_leaves: 31,
-    max_depth: 7,
-    n_estimators: 300,
-    subsample: 0.8,
-    colsample_bytree: 0.85,
-    min_child_samples: 20,
-  },
-};
-
-const MOCK_NETWORK_STATS: NetworkStatsData = {
-  agency_name: 'Metropolitan Transport Corporation (MTC Chennai)',
-  total_routes: 624,
-  total_stops: 3842,
-  total_trips: 14200,
-  active_blocks: 48,
-  corridor_length_km: 1420.5,
-  avg_headway_min: 8.5,
-  peak_bus_requirement: 3250,
-  fleet_occupancy_avg: 'MODERATE (68%)',
-  on_time_performance_pct: 91.4,
-  gtfs_feed_version: 'MTC-GTFS-2026-Q3-V4',
-  last_sync_timestamp: new Date().toISOString(),
-  database_type: 'Neon Serverless Postgres 16 (PostGIS 3.4)',
-  spatial_index_status: 'GIST(geometry) Active & Clustered',
-  busy_corridors: [
-    { name: 'Ashok Pillar - Valasaravakkam Corridor', route_code: 'S26', frequency_per_hr: 12, ridership_daily: '18,400' },
-    { name: 'OMR IT Highway Express', route_code: '102 / 570', frequency_per_hr: 16, ridership_daily: '42,000' },
-    { name: 'Anna Salai Trunk Line', route_code: '21G / 18A', frequency_per_hr: 20, ridership_daily: '58,200' },
-    { name: 'GST Road South Corridor', route_code: '70V / 114', frequency_per_hr: 10, ridership_daily: '24,600' },
   ],
 };
 
@@ -589,65 +535,32 @@ export const DatabaseScreen: React.FC = () => {
 
   const fetchRoutes = useCallback(async (page = 1, query = '') => {
     setRoutesLoading(true);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
+    const trimmed = query.trim();
+    const limit = trimmed ? 20 : 50;
 
     try {
-      if (query.trim()) {
-        const url = `${API_BASE_URL}/api/routes/search?q=${encodeURIComponent(query.trim())}`;
-        const res = await fetch(url, { signal: controller.signal });
-        clearTimeout(timer);
-
-        if (res.ok) {
-          const data: unknown = await res.json();
-          if (Array.isArray(data)) {
-            setRoutesData(data as NeonRoute[]);
-            setRoutesTotal(data.length);
-            setRoutesPage(1);
-            setRoutesTotalPages(1);
-            setRoutesSourceLive(true);
-            setIsSearchingRoutes(true);
-            return;
-          } else if (data && typeof data === 'object' && 'routes' in (data as Record<string, unknown>)) {
-            const list = (data as { routes: NeonRoute[] }).routes;
-            setRoutesData(list);
-            setRoutesTotal(list.length);
-            setRoutesPage(1);
-            setRoutesTotalPages(1);
-            setRoutesSourceLive(true);
-            setIsSearchingRoutes(true);
-            return;
-          }
-        }
-      } else {
-        const url = `${API_BASE_URL}/api/routes?page=${page}&limit=50`;
-        const res = await fetch(url, { signal: controller.signal });
-        clearTimeout(timer);
-
-        if (res.ok) {
-          const data = (await res.json()) as RoutePaginationResponse;
-          if (data && Array.isArray(data.routes)) {
-            setRoutesData(data.routes);
-            setRoutesTotal(data.total ?? data.routes.length);
-            setRoutesPage(data.page ?? page);
-            setRoutesTotalPages(data.totalPages ?? 1);
-            setRoutesSourceLive(true);
-            setIsSearchingRoutes(false);
-            return;
-          }
-        }
+      const data = await getRoutes(page, limit, trimmed || undefined, undefined, {
+        timeoutMs: 4000,
+      });
+      if (data && Array.isArray(data.routes)) {
+        setRoutesData(data.routes);
+        setRoutesTotal(data.total ?? data.routes.length);
+        setRoutesPage(data.page ?? page);
+        setRoutesTotalPages(data.pages ?? data.totalPages ?? 1);
+        setRoutesSourceLive(true);
+        setIsSearchingRoutes(Boolean(trimmed));
+        return;
       }
     } catch {
       // Offline fallback
     } finally {
-      clearTimeout(timer);
       setRoutesLoading(false);
     }
 
-    // Fallback filter
+    // Fallback filter when backend is unreachable
     setRoutesSourceLive(false);
-    if (query.trim()) {
-      const q = query.trim().toLowerCase();
+    if (trimmed) {
+      const q = trimmed.toLowerCase();
       const filtered = MOCK_ROUTES.filter(
         r => r.route_short_name.toLowerCase().includes(q) || r.route_long_name.toLowerCase().includes(q)
       );
@@ -683,20 +596,19 @@ export const DatabaseScreen: React.FC = () => {
     const timer = setTimeout(() => controller.abort(), 3500);
 
     try {
-      const url = `${API_BASE_URL}/api/stops/search?q=${encodeURIComponent(query.trim())}`;
+      const url = `${API_BASE_URL}/api/v1/stops/search?q=${encodeURIComponent(query.trim())}`;
       const res = await fetch(url, { signal: controller.signal });
       clearTimeout(timer);
 
       if (res.ok) {
-        const data: unknown = await res.json();
-        if (Array.isArray(data)) {
-          setStopsList(data as NeonStop[]);
-          setStopsSourceLive(true);
-          if (data.length > 0) {
-            handleSelectStop(data[0] as NeonStop);
-          }
-          return;
+        const data = (await res.json()) as { stops?: NeonStop[] } | NeonStop[];
+        const list = Array.isArray(data) ? data : data.stops ?? [];
+        setStopsList(list);
+        setStopsSourceLive(true);
+        if (list.length > 0) {
+          void handleSelectStop(list[0]);
         }
+        return;
       }
     } catch {
       // Offline fallback
@@ -724,18 +636,15 @@ export const DatabaseScreen: React.FC = () => {
     const timer = setTimeout(() => controller.abort(), 3500);
 
     try {
-      const url = `${API_BASE_URL}/api/stops/nearby?lat=${stop.stop_lat}&lon=${stop.stop_lon}&limit=5`;
+      const url = `${API_BASE_URL}/api/v1/stops/${encodeURIComponent(stop.stop_id)}/arrivals`;
       const res = await fetch(url, { signal: controller.signal });
       clearTimeout(timer);
 
       if (res.ok) {
-        const data: unknown = await res.json();
-        if (Array.isArray(data)) {
-          const items = data as StopNearbyItem[];
-          if (items.length > 0 && Array.isArray(items[0].arrivals)) {
-            setNearbyArrivals(items[0].arrivals);
-            return;
-          }
+        const data = (await res.json()) as { arrivals?: BusArrival[] };
+        if (Array.isArray(data.arrivals)) {
+          setNearbyArrivals(data.arrivals);
+          return;
         }
       }
     } catch {
@@ -763,7 +672,7 @@ export const DatabaseScreen: React.FC = () => {
     const timer = setTimeout(() => controller.abort(), 3500);
 
     try {
-      const res = await fetch(`${API_BASE_URL}/eta`, { signal: controller.signal });
+      const res = await fetch(`${API_BASE_URL}/api/v1/eta`, { signal: controller.signal });
       clearTimeout(timer);
 
       if (res.ok) {
@@ -793,73 +702,80 @@ export const DatabaseScreen: React.FC = () => {
   }, [showToast]);
 
   // ────────────────────────────────────────────────────────────────────────────
-  // TAB 4: MODEL INFO (GET /model/info) STATE & ACTIONS
+  // TAB 4: ENGINE HEALTH (GET /health) STATE & ACTIONS
   // ────────────────────────────────────────────────────────────────────────────
-  const [modelInfo, setModelInfo] = useState<ModelInfoData>(MOCK_MODEL_INFO);
+  const [systemHealth, setSystemHealth] = useState<SystemHealth | null>(null);
+  const [modelInfoError, setModelInfoError] = useState<string | null>(null);
   const [modelInfoLoading, setModelInfoLoading] = useState<boolean>(false);
   const [modelInfoLive, setModelInfoLive] = useState<boolean>(false);
 
   const fetchModelInfo = useCallback(async () => {
     setModelInfoLoading(true);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-
+    setModelInfoError(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/model/info`, { signal: controller.signal });
-      clearTimeout(timer);
-
-      if (res.ok) {
-        const data = (await res.json()) as ModelInfoData;
-        if (data && data.metrics) {
-          setModelInfo(data);
-          setModelInfoLive(true);
-          return;
-        }
-      }
-    } catch {
-      // Offline fallback
+      const data = await getSystemHealth(undefined, { timeoutMs: 4000 });
+      setSystemHealth(data);
+      setModelInfoLive(true);
+    } catch (err) {
+      setSystemHealth(null);
+      setModelInfoLive(false);
+      setModelInfoError(err instanceof Error ? err.message : 'Unable to reach /health');
     } finally {
-      clearTimeout(timer);
       setModelInfoLoading(false);
     }
-
-    setModelInfo(MOCK_MODEL_INFO);
-    setModelInfoLive(false);
   }, []);
 
   // ────────────────────────────────────────────────────────────────────────────
-  // TAB 5: NETWORK STATS (GET /routes) STATE & ACTIONS
+  // TAB 5: NETWORK SUMMARY (GET /api/v1/routes + GET /health) STATE & ACTIONS
   // ────────────────────────────────────────────────────────────────────────────
-  const [networkStats, setNetworkStats] = useState<NetworkStatsData>(MOCK_NETWORK_STATS);
+  interface NetworkSummaryViewModel {
+    source: string;
+    dataSource: string;
+    totalRoutes: number;
+    totalStops: number | null;
+    activeVehicles: number | null;
+    activeBlocks: number | null;
+    databaseStatus: string;
+    delhiConfigured: boolean | null;
+    delhiVehicles: number | null;
+    sampleRoutes: NeonRoute[];
+  }
+
+  const [networkSummary, setNetworkSummary] = useState<NetworkSummaryViewModel | null>(null);
+  const [networkStatsError, setNetworkStatsError] = useState<string | null>(null);
   const [networkStatsLoading, setNetworkStatsLoading] = useState<boolean>(false);
   const [networkStatsLive, setNetworkStatsLive] = useState<boolean>(false);
 
   const fetchNetworkStats = useCallback(async () => {
     setNetworkStatsLoading(true);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 3500);
-
+    setNetworkStatsError(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/routes`, { signal: controller.signal });
-      clearTimeout(timer);
-
-      if (res.ok) {
-        const data: unknown = await res.json();
-        if (data && typeof data === 'object' && 'total_routes' in (data as Record<string, unknown>)) {
-          setNetworkStats(data as NetworkStatsData);
-          setNetworkStatsLive(true);
-          return;
-        }
-      }
-    } catch {
-      // Offline fallback
+      const [routesRes, healthRes] = await Promise.all([
+        getRoutes(1, 50, undefined, undefined, { timeoutMs: 4000 }),
+        getSystemHealth(undefined, { timeoutMs: 4000 }).catch(() => null),
+      ]);
+      setNetworkSummary({
+        source: routesRes.source ?? 'yara-core',
+        dataSource: routesRes.data_source ?? 'unavailable',
+        totalRoutes: routesRes.total ?? routesRes.routes.length,
+        totalStops: healthRes?.subsystems.chennai_gtfs.stops ?? null,
+        activeVehicles: healthRes?.vehicle_count ?? null,
+        activeBlocks: healthRes?.block_count ?? null,
+        databaseStatus: healthRes?.subsystems.database.status ?? 'unavailable',
+        delhiConfigured: healthRes?.subsystems.delhi_otd.configured ?? null,
+        delhiVehicles: healthRes?.subsystems.delhi_otd.vehicles ?? null,
+        sampleRoutes: routesRes.routes.slice(0, 5),
+      });
+      setNetworkStatsLive(true);
+    } catch (err) {
+      setNetworkSummary(null);
+      setNetworkStatsLive(false);
+      setNetworkStatsError(
+        err instanceof Error ? err.message : 'Unable to load canonical /api/v1/routes summary'
+      );
     } finally {
-      clearTimeout(timer);
       setNetworkStatsLoading(false);
     }
-
-    setNetworkStats(MOCK_NETWORK_STATS);
-    setNetworkStatsLive(false);
   }, []);
 
   // ────────────────────────────────────────────────────────────────────────────
@@ -964,11 +880,19 @@ export const DatabaseScreen: React.FC = () => {
       case 'live_state':
         return JSON.stringify(liveSnapshot, null, 2);
       case 'model_info':
-        return JSON.stringify(modelInfo, null, 2);
+        return JSON.stringify(
+          systemHealth ?? { status: 'unavailable', error: modelInfoError ?? 'Not loaded' },
+          null,
+          2
+        );
       case 'network_stats':
-        return JSON.stringify(networkStats, null, 2);
+        return JSON.stringify(
+          networkSummary ?? { status: 'unavailable', error: networkStatsError ?? 'Not loaded' },
+          null,
+          2
+        );
     }
-  }, [activeTab, routesData, routesTotal, routesPage, routesTotalPages, stopsSearchQuery, selectedStop, nearbyArrivals, stopsList, liveSnapshot, modelInfo, networkStats]);
+  }, [activeTab, routesData, routesTotal, routesPage, routesTotalPages, stopsSearchQuery, selectedStop, nearbyArrivals, stopsList, liveSnapshot, systemHealth, modelInfoError, networkSummary, networkStatsError]);
 
   // Tab live status flag
   const isCurrentTabLive = useMemo(() => {
@@ -1429,8 +1353,8 @@ export const DatabaseScreen: React.FC = () => {
                       );
                     })}
 
-                    {/* Pagination Controls */}
-                    {!isSearchingRoutes && routesTotalPages > 1 && (
+                    {/* Pagination Controls (available for both full browse and search queries) */}
+                    {routesTotalPages > 1 && (
                       <View style={styles.paginationRow}>
                         <TouchableOpacity
                           style={[styles.pageBtn, routesPage <= 1 && styles.pageBtnDisabled]}
@@ -1572,7 +1496,7 @@ export const DatabaseScreen: React.FC = () => {
                       <View style={styles.nearbyTitleLeft}>
                         <Bus size={14} color="#38BDF8" />
                         <Text style={styles.nearbySectionTitle}>
-                          UPCOMING ARRIVALS (/api/stops/nearby)
+                          UPCOMING ARRIVALS (/api/v1/stops/&#123;id&#125;/arrivals)
                         </Text>
                       </View>
                       {nearbyLoading && <ActivityIndicator size="small" color="#38BDF8" />}
@@ -1675,7 +1599,7 @@ export const DatabaseScreen: React.FC = () => {
                   <View style={styles.cardHeader}>
                     <View style={styles.cardHeaderLeft}>
                       <Activity size={16} color="#F59E0B" />
-                      <Text style={styles.cardTitle}>GET /eta TRANSIT SNAPSHOT</Text>
+                      <Text style={styles.cardTitle}>GET /api/v1/eta TRANSIT SNAPSHOT</Text>
                     </View>
                     <TouchableOpacity
                       style={styles.refreshSnapshotBtn}
@@ -1768,259 +1692,244 @@ export const DatabaseScreen: React.FC = () => {
             )}
 
             {/* ────────────────────────────────────────────────────────────────
-                TAB 4: MODEL INFO (GET /model/info)
+                TAB 4: ENGINE HEALTH (GET /health)
                 ──────────────────────────────────────────────────────────────── */}
             {activeTab === 'model_info' && (
               <View style={styles.tabSection}>
-                {/* Model Overview Hero Card */}
-                <View style={styles.card}>
-                  <View style={styles.cardHeader}>
-                    <View style={styles.cardHeaderLeft}>
-                      <Cpu size={16} color="#F59E0B" />
-                      <Text style={styles.cardTitle}>ML ENGINE METADATA (/model/info)</Text>
-                    </View>
-                    <View style={styles.modelStatusBadge}>
-                      <View style={styles.modelStatusDot} />
-                      <Text style={styles.modelStatusText}>{modelInfo.status}</Text>
-                    </View>
+                {modelInfoLoading ? (
+                  <View style={styles.loadingBox}>
+                    <ActivityIndicator size="large" color="#F59E0B" />
+                    <Text style={styles.loadingText}>Fetching canonical /health telemetry...</Text>
                   </View>
-
-                  <View style={styles.modelHeroContent}>
-                    <Text style={styles.modelHeroTitle}>{modelInfo.model_name}</Text>
-                    <Text style={styles.modelHeroSubtitle}>{modelInfo.algorithm}</Text>
-                    <Text style={styles.modelHeroFramework}>
-                      Version: {modelInfo.model_version} • Framework: {modelInfo.framework}
+                ) : !systemHealth ? (
+                  <View style={styles.emptyBox}>
+                    <AlertCircle size={28} color="#EF4444" />
+                    <Text style={styles.emptyTitle}>Health Telemetry Unavailable</Text>
+                    <Text style={styles.emptySubtitle}>
+                      {modelInfoError ?? 'Unable to load /health from yara-core.'}
                     </Text>
-                  </View>
-                </View>
-
-                {/* 4 Primary Metric Cards */}
-                <View style={styles.metricsQuadGrid}>
-                  {/* MAE */}
-                  <View style={styles.metricQuadCard}>
-                    <Text style={styles.metricQuadLabel}>MEAN ABS ERROR (MAE)</Text>
-                    <Text style={[styles.metricQuadValue, { color: '#22C55E' }]}>
-                      ±{modelInfo.metrics.mae_seconds}s
-                    </Text>
-                    <Text style={styles.metricQuadTarget}>Target: &lt; 30s • Excellent</Text>
-                  </View>
-
-                  {/* R2 Score */}
-                  <View style={styles.metricQuadCard}>
-                    <Text style={styles.metricQuadLabel}>R² DETERMINATION SCORE</Text>
-                    <Text style={[styles.metricQuadValue, { color: '#38BDF8' }]}>
-                      {modelInfo.metrics.r2_score}
-                    </Text>
-                    <Text style={styles.metricQuadTarget}>Variance explained: 94.2%</Text>
-                  </View>
-
-                  {/* Training Samples */}
-                  <View style={styles.metricQuadCard}>
-                    <Text style={styles.metricQuadLabel}>TRAINING SAMPLES</Text>
-                    <Text style={[styles.metricQuadValue, { color: '#F59E0B' }]}>
-                      {modelInfo.training_samples.toLocaleString()}
-                    </Text>
-                    <Text style={styles.metricQuadTarget}>GPS Corridors & Traces</Text>
-                  </View>
-
-                  {/* RMSE */}
-                  <View style={styles.metricQuadCard}>
-                    <Text style={styles.metricQuadLabel}>ROOT MEAN SQ (RMSE)</Text>
-                    <Text style={[styles.metricQuadValue, { color: '#A855F7' }]}>
-                      {modelInfo.metrics.rmse_seconds}s
-                    </Text>
-                    <Text style={styles.metricQuadTarget}>Median Error: {modelInfo.metrics.median_abs_error}s</Text>
-                  </View>
-                </View>
-
-                {/* Feature Importance Breakdown */}
-                <View style={styles.card}>
-                  <View style={styles.cardHeader}>
-                    <View style={styles.cardHeaderLeft}>
-                      <Sliders size={16} color="#F59E0B" />
-                      <Text style={styles.cardTitle}>FEATURE IMPORTANCE RANKING</Text>
-                    </View>
-                    <Text style={styles.cardSubtitle}>
-                      {modelInfo.features_count} inputs
-                    </Text>
-                  </View>
-
-                  <View style={styles.featuresList}>
-                    {modelInfo.feature_importances.map((feat, idx) => {
-                      const pct = Math.round(feat.importance * 100);
-                      return (
-                        <View key={feat.feature} style={styles.featureItem}>
-                          <View style={styles.featureLabelRow}>
-                            <Text style={styles.featureName}>
-                              {idx + 1}. {feat.feature}
-                            </Text>
-                            <Text style={styles.featurePercent}>{pct}% ({feat.importance.toFixed(3)})</Text>
-                          </View>
-                          <Text style={styles.featureDesc}>{feat.description}</Text>
-                          <View style={styles.featureBarTrack}>
-                            <View
-                              style={[
-                                styles.featureBarFill,
-                                {
-                                  width: `${pct}%`,
-                                  backgroundColor: idx === 0 ? '#F59E0B' : idx === 1 ? '#38BDF8' : '#22C55E',
-                                },
-                              ]}
-                            />
-                          </View>
-                        </View>
-                      );
-                    })}
-                  </View>
-                </View>
-
-                {/* Model Hyperparameters Table */}
-                <View style={styles.card}>
-                  <View style={styles.cardHeader}>
-                    <Text style={styles.cardTitle}>HYPERPARAMETERS & TRAINING SPECS</Text>
-                    <TouchableOpacity
-                      style={styles.miniCopyBtn}
-                      onPress={() => handleCopy(JSON.stringify(modelInfo, null, 2), 'Model Info JSON')}
-                    >
-                      <Copy size={11} color="#38BDF8" />
-                      <Text style={styles.miniCopyBtnText}>Copy Model JSON</Text>
+                    <TouchableOpacity style={styles.emptyActionBtn} onPress={fetchModelInfo}>
+                      <Text style={styles.emptyActionText}>Retry /health</Text>
                     </TouchableOpacity>
                   </View>
-
-                  <View style={styles.hyperparamsTable}>
-                    {Object.entries(modelInfo.hyperparameters).map(([key, val]) => (
-                      <View key={key} style={styles.hyperparamRow}>
-                        <Text style={styles.hyperparamKey}>{key}:</Text>
-                        <Text style={styles.hyperparamVal}>{String(val)}</Text>
+                ) : (
+                  <>
+                    {/* Service Overview Card */}
+                    <View style={styles.card}>
+                      <View style={styles.cardHeader}>
+                        <View style={styles.cardHeaderLeft}>
+                          <Cpu size={16} color="#F59E0B" />
+                          <Text style={styles.cardTitle}>ENGINE HEALTH (/health)</Text>
+                        </View>
+                        <View style={styles.modelStatusBadge}>
+                          <View style={styles.modelStatusDot} />
+                          <Text style={styles.modelStatusText}>{systemHealth.status.toUpperCase()}</Text>
+                        </View>
                       </View>
-                    ))}
-                  </View>
-                </View>
+
+                      <View style={styles.modelHeroContent}>
+                        <Text style={styles.modelHeroTitle}>
+                          {systemHealth.service} v{systemHealth.version}
+                        </Text>
+                        <Text style={styles.modelHeroSubtitle}>
+                          ETA Mode: {systemHealth.subsystems.eta_engine.mode}
+                        </Text>
+                        <Text style={styles.modelHeroFramework}>
+                          Uptime: {systemHealth.uptime_sec}s • Tracked Vehicles: {systemHealth.vehicle_count} • Active Blocks: {systemHealth.block_count}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {/* Subsystem Metrics Grid */}
+                    <View style={styles.metricsQuadGrid}>
+                      <View style={styles.metricQuadCard}>
+                        <Text style={styles.metricQuadLabel}>KALMAN FILTER</Text>
+                        <Text style={[styles.metricQuadValue, { color: '#22C55E' }]}>
+                          {systemHealth.subsystems.kalman.status.toUpperCase()}
+                        </Text>
+                        <Text style={styles.metricQuadTarget}>
+                          {systemHealth.subsystems.kalman.tracked_vehicles} tracked units
+                        </Text>
+                      </View>
+
+                      <View style={styles.metricQuadCard}>
+                        <Text style={styles.metricQuadLabel}>CHENNAI GTFS</Text>
+                        <Text style={[styles.metricQuadValue, { color: '#38BDF8' }]}>
+                          {systemHealth.subsystems.chennai_gtfs.routes.toLocaleString()}
+                        </Text>
+                        <Text style={styles.metricQuadTarget}>
+                          {systemHealth.subsystems.chennai_gtfs.stops.toLocaleString()} stops (scheduled)
+                        </Text>
+                      </View>
+
+                      <View style={styles.metricQuadCard}>
+                        <Text style={styles.metricQuadLabel}>DELHI OTD FEED</Text>
+                        <Text style={[styles.metricQuadValue, { color: '#F59E0B' }]}>
+                          {systemHealth.subsystems.delhi_otd.status.toUpperCase()}
+                        </Text>
+                        <Text style={styles.metricQuadTarget}>
+                          {systemHealth.subsystems.delhi_otd.configured
+                            ? `${systemHealth.subsystems.delhi_otd.vehicles} vehicles`
+                            : 'API key unconfigured'}
+                        </Text>
+                      </View>
+
+                      <View style={styles.metricQuadCard}>
+                        <Text style={styles.metricQuadLabel}>NEON DATABASE</Text>
+                        <Text style={[styles.metricQuadValue, { color: '#A855F7' }]}>
+                          {systemHealth.subsystems.database.status.toUpperCase()}
+                        </Text>
+                        <Text style={styles.metricQuadTarget}>
+                          {systemHealth.subsystems.database.provider}
+                        </Text>
+                      </View>
+                    </View>
+
+                    {/* Explicit Unavailable Notice for Legacy ML Training Metrics */}
+                    <View style={styles.card}>
+                      <View style={styles.cardHeader}>
+                        <View style={styles.cardHeaderLeft}>
+                          <Sliders size={16} color="#94A3B8" />
+                          <Text style={styles.cardTitle}>ML TRAINING METRICS</Text>
+                        </View>
+                        <TouchableOpacity
+                          style={styles.miniCopyBtn}
+                          onPress={() => handleCopy(JSON.stringify(systemHealth, null, 2), 'Health JSON')}
+                        >
+                          <Copy size={11} color="#38BDF8" />
+                          <Text style={styles.miniCopyBtnText}>Copy /health JSON</Text>
+                        </TouchableOpacity>
+                      </View>
+                      <Text style={styles.featureDesc}>
+                        Offline ML accuracy, feature importance, and training-sample metrics are not exposed by the canonical yara-core deterministic ETA engine (/health).
+                      </Text>
+                    </View>
+                  </>
+                )}
               </View>
             )}
 
             {/* ────────────────────────────────────────────────────────────────
-                TAB 5: NETWORK STATS (GET /routes)
+                TAB 5: NETWORK SUMMARY (GET /api/v1/routes + GET /health)
                 ──────────────────────────────────────────────────────────────── */}
             {activeTab === 'network_stats' && (
               <View style={styles.tabSection}>
-                {/* Agency Summary Hero */}
-                <View style={styles.card}>
-                  <View style={styles.cardHeader}>
-                    <View style={styles.cardHeaderLeft}>
-                      <Database size={16} color="#F59E0B" />
-                      <Text style={styles.cardTitle}>NETWORK INTELLIGENCE (/routes)</Text>
-                    </View>
-                    <View style={styles.agencyPill}>
-                      <Text style={styles.agencyPillText}>CUMTA GTFS</Text>
-                    </View>
+                {networkStatsLoading ? (
+                  <View style={styles.loadingBox}>
+                    <ActivityIndicator size="large" color="#F59E0B" />
+                    <Text style={styles.loadingText}>Fetching canonical /api/v1/routes summary...</Text>
                   </View>
-
-                  <Text style={styles.networkAgencyTitle}>{networkStats.agency_name}</Text>
-                  <Text style={styles.networkDbEngine}>
-                    Database: {networkStats.database_type} • Index: {networkStats.spatial_index_status}
-                  </Text>
-                </View>
-
-                {/* Network Primary KPIs */}
-                <View style={styles.metricsQuadGrid}>
-                  <View style={styles.metricQuadCard}>
-                    <Text style={styles.metricQuadLabel}>TOTAL GTFS ROUTES</Text>
-                    <Text style={[styles.metricQuadValue, { color: '#F59E0B' }]}>
-                      {networkStats.total_routes}
+                ) : !networkSummary ? (
+                  <View style={styles.emptyBox}>
+                    <AlertCircle size={28} color="#EF4444" />
+                    <Text style={styles.emptyTitle}>Network Summary Unavailable</Text>
+                    <Text style={styles.emptySubtitle}>
+                      {networkStatsError ?? 'Unable to query /api/v1/routes from yara-core.'}
                     </Text>
-                    <Text style={styles.metricQuadTarget}>Metro & Feeder Lines</Text>
-                  </View>
-
-                  <View style={styles.metricQuadCard}>
-                    <Text style={styles.metricQuadLabel}>GEOCODED STOPS</Text>
-                    <Text style={[styles.metricQuadValue, { color: '#38BDF8' }]}>
-                      {networkStats.total_stops.toLocaleString()}
-                    </Text>
-                    <Text style={styles.metricQuadTarget}>PostGIS Spatial Index</Text>
-                  </View>
-
-                  <View style={styles.metricQuadCard}>
-                    <Text style={styles.metricQuadLabel}>SCHEDULED DAILY TRIPS</Text>
-                    <Text style={[styles.metricQuadValue, { color: '#22C55E' }]}>
-                      {networkStats.total_trips.toLocaleString()}
-                    </Text>
-                    <Text style={styles.metricQuadTarget}>Active Blocks: {networkStats.active_blocks}</Text>
-                  </View>
-
-                  <View style={styles.metricQuadCard}>
-                    <Text style={styles.metricQuadLabel}>ON-TIME PERFORMANCE</Text>
-                    <Text style={[styles.metricQuadValue, { color: '#A855F7' }]}>
-                      {networkStats.on_time_performance_pct}%
-                    </Text>
-                    <Text style={styles.metricQuadTarget}>Avg Headway: {networkStats.avg_headway_min} min</Text>
-                  </View>
-                </View>
-
-                {/* Top Busy Corridors */}
-                <View style={styles.card}>
-                  <View style={styles.cardHeader}>
-                    <View style={styles.cardHeaderLeft}>
-                      <TrendingUp size={16} color="#F59E0B" />
-                      <Text style={styles.cardTitle}>HIGH-FREQUENCY TRANSIT CORRIDORS</Text>
-                    </View>
-                  </View>
-
-                  <View style={styles.corridorsList}>
-                    {networkStats.busy_corridors.map((corridor, idx) => (
-                      <View key={corridor.name} style={styles.corridorCard}>
-                        <View style={styles.corridorTop}>
-                          <View style={styles.corridorRoutePill}>
-                            <Text style={styles.corridorRouteText}>{corridor.route_code}</Text>
-                          </View>
-                          <View style={styles.corridorMain}>
-                            <Text style={styles.corridorName}>{corridor.name}</Text>
-                            <Text style={styles.corridorStats}>
-                              Frequency: {corridor.frequency_per_hr} buses/hr • Daily Ridership: ~{corridor.ridership_daily}
-                            </Text>
-                          </View>
-                        </View>
-                      </View>
-                    ))}
-                  </View>
-                </View>
-
-                {/* Database Specs & Sync Metadata */}
-                <View style={styles.card}>
-                  <View style={styles.cardHeader}>
-                    <Text style={styles.cardTitle}>NEON DB ENGINE SPECIFICATIONS</Text>
-                    <TouchableOpacity
-                      style={styles.miniCopyBtn}
-                      onPress={() => handleCopy(JSON.stringify(networkStats, null, 2), 'Network Stats JSON')}
-                    >
-                      <Copy size={11} color="#38BDF8" />
-                      <Text style={styles.miniCopyBtnText}>Copy Stats JSON</Text>
+                    <TouchableOpacity style={styles.emptyActionBtn} onPress={fetchNetworkStats}>
+                      <Text style={styles.emptyActionText}>Retry</Text>
                     </TouchableOpacity>
                   </View>
+                ) : (
+                  <>
+                    {/* Summary Hero */}
+                    <View style={styles.card}>
+                      <View style={styles.cardHeader}>
+                        <View style={styles.cardHeaderLeft}>
+                          <Database size={16} color="#F59E0B" />
+                          <Text style={styles.cardTitle}>NETWORK SUMMARY (/api/v1/routes)</Text>
+                        </View>
+                        <View style={styles.agencyPill}>
+                          <Text style={styles.agencyPillText}>{networkSummary.source.toUpperCase()}</Text>
+                        </View>
+                      </View>
 
-                  <View style={styles.hyperparamsTable}>
-                    <View style={styles.hyperparamRow}>
-                      <Text style={styles.hyperparamKey}>GTFS Feed Version:</Text>
-                      <Text style={styles.hyperparamVal}>{networkStats.gtfs_feed_version}</Text>
+                      <Text style={styles.networkAgencyTitle}>Yara Unified GTFS Network</Text>
+                      <Text style={styles.networkDbEngine}>
+                        Data Source: {networkSummary.dataSource} • Database: {networkSummary.databaseStatus}
+                      </Text>
                     </View>
-                    <View style={styles.hyperparamRow}>
-                      <Text style={styles.hyperparamKey}>Total Corridor Length:</Text>
-                      <Text style={styles.hyperparamVal}>{networkStats.corridor_length_km} km</Text>
+
+                    {/* Supported Canonical KPIs */}
+                    <View style={styles.metricsQuadGrid}>
+                      <View style={styles.metricQuadCard}>
+                        <Text style={styles.metricQuadLabel}>TOTAL GTFS ROUTES</Text>
+                        <Text style={[styles.metricQuadValue, { color: '#F59E0B' }]}>
+                          {networkSummary.totalRoutes.toLocaleString()}
+                        </Text>
+                        <Text style={styles.metricQuadTarget}>Canonical /api/v1/routes</Text>
+                      </View>
+
+                      <View style={styles.metricQuadCard}>
+                        <Text style={styles.metricQuadLabel}>GEOCODED STOPS</Text>
+                        <Text style={[styles.metricQuadValue, { color: '#38BDF8' }]}>
+                          {networkSummary.totalStops !== null
+                            ? networkSummary.totalStops.toLocaleString()
+                            : 'N/A'}
+                        </Text>
+                        <Text style={styles.metricQuadTarget}>
+                          {networkSummary.totalStops !== null ? 'Loaded from /health' : 'Health unavailable'}
+                        </Text>
+                      </View>
+
+                      <View style={styles.metricQuadCard}>
+                        <Text style={styles.metricQuadLabel}>TRACKED VEHICLES</Text>
+                        <Text style={[styles.metricQuadValue, { color: '#22C55E' }]}>
+                          {networkSummary.activeVehicles !== null
+                            ? String(networkSummary.activeVehicles)
+                            : 'N/A'}
+                        </Text>
+                        <Text style={styles.metricQuadTarget}>
+                          Active Blocks: {networkSummary.activeBlocks ?? 'N/A'}
+                        </Text>
+                      </View>
+
+                      <View style={styles.metricQuadCard}>
+                        <Text style={styles.metricQuadLabel}>HISTORICAL OTP / RIDERSHIP</Text>
+                        <Text style={[styles.metricQuadValue, { color: '#94A3B8' }]}>N/A</Text>
+                        <Text style={styles.metricQuadTarget}>Not provided by canonical API</Text>
+                      </View>
                     </View>
-                    <View style={styles.hyperparamRow}>
-                      <Text style={styles.hyperparamKey}>Peak Bus Requirement:</Text>
-                      <Text style={styles.hyperparamVal}>{networkStats.peak_bus_requirement} units</Text>
+
+                    {/* Sample Canonical Routes */}
+                    <View style={styles.card}>
+                      <View style={styles.cardHeader}>
+                        <View style={styles.cardHeaderLeft}>
+                          <TrendingUp size={16} color="#F59E0B" />
+                          <Text style={styles.cardTitle}>SAMPLE INDEXED ROUTES</Text>
+                        </View>
+                        <TouchableOpacity
+                          style={styles.miniCopyBtn}
+                          onPress={() => handleCopy(JSON.stringify(networkSummary, null, 2), 'Network Summary JSON')}
+                        >
+                          <Copy size={11} color="#38BDF8" />
+                          <Text style={styles.miniCopyBtnText}>Copy JSON</Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      <View style={styles.corridorsList}>
+                        {networkSummary.sampleRoutes.map((route) => (
+                          <View key={route.route_id} style={styles.corridorCard}>
+                            <View style={styles.corridorTop}>
+                              <View style={styles.corridorRoutePill}>
+                                <Text style={styles.corridorRouteText}>{route.route_short_name}</Text>
+                              </View>
+                              <View style={styles.corridorMain}>
+                                <Text style={styles.corridorName}>{route.route_long_name}</Text>
+                                <Text style={styles.corridorStats}>
+                                  Stops: {route.stop_count} • Est Duration: {Math.round(route.duration_sec / 60)} min
+                                </Text>
+                              </View>
+                            </View>
+                          </View>
+                        ))}
+                      </View>
+                      <Text style={styles.featureDesc}>
+                        Busy-corridor frequency, daily ridership, and on-time performance aggregates are unavailable on the canonical /api/v1/routes endpoint.
+                      </Text>
                     </View>
-                    <View style={styles.hyperparamRow}>
-                      <Text style={styles.hyperparamKey}>Fleet Occupancy Avg:</Text>
-                      <Text style={styles.hyperparamVal}>{networkStats.fleet_occupancy_avg}</Text>
-                    </View>
-                    <View style={styles.hyperparamRow}>
-                      <Text style={styles.hyperparamKey}>Last Sync Timestamp:</Text>
-                      <Text style={styles.hyperparamVal}>{networkStats.last_sync_timestamp}</Text>
-                    </View>
-                  </View>
-                </View>
+                  </>
+                )}
               </View>
             )}
           </>

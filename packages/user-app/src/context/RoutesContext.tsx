@@ -11,13 +11,15 @@ import {
   NeonRoute,
   NeonStop,
   NearbyStopItem,
+  NearbyLookupStatus,
   LocationResult,
   useNeonRoutes,
   useLocation,
 } from '@yara/shared';
+import { useTransit } from './TransitContext';
 
 export interface RoutesContextValue {
-  // Core contract required by Worker A & specifications
+  // Core contract
   routes: NeonRoute[];
   totalPages: number;
   fetchRoutes: (page?: number, limit?: number) => Promise<void>;
@@ -34,6 +36,8 @@ export interface RoutesContextValue {
   loading: boolean;
   isLoading: boolean;
   loadingRoutes: boolean;
+  isOfflineCached: boolean;
+  nearbyStatus: NearbyLookupStatus;
   error: string | null;
   searchResults: NeonRoute[];
   stopSearchResults: NeonStop[];
@@ -50,11 +54,17 @@ interface RoutesProviderProps {
 export const RoutesProvider: React.FC<RoutesProviderProps> = ({ children }) => {
   const neon = useNeonRoutes();
   const location = useLocation();
+  const { isConnected } = useTransit();
 
   // Manage accumulated paginated routes
   const [accumulatedRoutes, setAccumulatedRoutes] = useState<NeonRoute[]>([]);
   const stopsCache = useRef<Record<string, NeonStop[]>>({});
-  const autoFetchedLocationRef = useRef<string | null>(null);
+  // Only records a location AFTER a confirmed live nearby-stops lookup for that exact location succeeds
+  const succeededLocationRef = useRef<string | null>(null);
+  const inFlightLocationRef = useRef<string | null>(null);
+  // Preserves a single reconnect retry if SSE recovers while a nearby lookup is already in flight
+  const pendingReconnectRetryRef = useRef<{ locKey: string; lat: number; lon: number } | null>(null);
+  const prevConnectedRef = useRef<boolean>(isConnected);
 
   // Sync accumulated routes with neon.routes on page changes
   useEffect(() => {
@@ -69,18 +79,61 @@ export const RoutesProvider: React.FC<RoutesProviderProps> = ({ children }) => {
     }
   }, [neon.routes, neon.currentPage]);
 
-  // GPS auto-fetch nearby stops once coordinates become available
+  // Settle in-flight lookup by exact request outcome & locKey; consume at most one pending reconnect retry
   useEffect(() => {
-    if (location.lat !== null && location.lon !== null) {
-      const locKey = `${location.lat.toFixed(4)},${location.lon.toFixed(4)}`;
-      if (autoFetchedLocationRef.current !== locKey) {
-        autoFetchedLocationRef.current = locKey;
-        neon.fetchNearbyStops(location.lat, location.lon);
-      }
-    }
-  }, [location.lat, location.lon, neon.fetchNearbyStops]);
+    const outcome = neon.lastNearbyOutcome;
+    if (!outcome) return;
 
-  // Fetch paginated routes
+    if (inFlightLocationRef.current === outcome.locKey) {
+      inFlightLocationRef.current = null;
+    }
+
+    if (outcome.status === 'success') {
+      succeededLocationRef.current = outcome.locKey;
+      if (pendingReconnectRetryRef.current?.locKey === outcome.locKey) {
+        pendingReconnectRetryRef.current = null;
+      }
+      return;
+    }
+
+    // Lookup failed or returned cached fallback: visible nearby results no longer match any prior success
+    succeededLocationRef.current = null;
+    const pending = pendingReconnectRetryRef.current;
+    if (pending && pending.locKey === outcome.locKey) {
+      pendingReconnectRetryRef.current = null;
+      inFlightLocationRef.current = pending.locKey;
+      void neon.fetchNearbyStops(pending.lat, pending.lon);
+    }
+  }, [neon.lastNearbyOutcome, neon.fetchNearbyStops]);
+
+  // GPS auto-fetch nearby stops once coordinates arrive, and schedule/execute a reconnect retry if needed
+  useEffect(() => {
+    const reconnectedNow = isConnected && !prevConnectedRef.current;
+    prevConnectedRef.current = isConnected;
+
+    if (location.lat === null || location.lon === null) {
+      return;
+    }
+
+    const locKey = `${location.lat.toFixed(4)},${location.lon.toFixed(4)}`;
+    if (succeededLocationRef.current === locKey) {
+      return;
+    }
+
+    if (inFlightLocationRef.current === locKey) {
+      if (reconnectedNow) {
+        pendingReconnectRetryRef.current = { locKey, lat: location.lat, lon: location.lon };
+      }
+      return;
+    }
+
+    // Location changed or connectivity recovered after prior failure -> invalidate old location and start fresh lookup
+    succeededLocationRef.current = null;
+    pendingReconnectRetryRef.current = null;
+    inFlightLocationRef.current = locKey;
+    void neon.fetchNearbyStops(location.lat, location.lon);
+  }, [location.lat, location.lon, isConnected, neon.fetchNearbyStops]);
+
   const fetchRoutes = useCallback(
     async (page: number = 1, limit: number = 50): Promise<void> => {
       await neon.fetchRoutes(page, limit);
@@ -88,7 +141,6 @@ export const RoutesProvider: React.FC<RoutesProviderProps> = ({ children }) => {
     [neon.fetchRoutes]
   );
 
-  // Search routes
   const searchRoutes = useCallback(
     async (q: string): Promise<NeonRoute[]> => {
       return await neon.searchRoutes(q);
@@ -96,7 +148,6 @@ export const RoutesProvider: React.FC<RoutesProviderProps> = ({ children }) => {
     [neon.searchRoutes]
   );
 
-  // Fetch stops for a specific route with caching
   const fetchStopsForRoute = useCallback(
     async (routeId: string, direction?: number): Promise<NeonStop[]> => {
       const cacheKey = direction !== undefined ? `${routeId}-d${direction}` : routeId;
@@ -112,7 +163,6 @@ export const RoutesProvider: React.FC<RoutesProviderProps> = ({ children }) => {
     [neon.fetchStopsForRoute]
   );
 
-  // Search stops
   const searchStops = useCallback(
     async (q: string): Promise<NeonStop[]> => {
       return await neon.searchStops(q);
@@ -120,7 +170,6 @@ export const RoutesProvider: React.FC<RoutesProviderProps> = ({ children }) => {
     [neon.searchStops]
   );
 
-  // Fetch nearby stops
   const fetchNearbyStops = useCallback(
     async (lat: number, lon: number, limit: number = 5): Promise<NearbyStopItem[]> => {
       return await neon.fetchNearbyStops(lat, lon, limit);
@@ -129,7 +178,6 @@ export const RoutesProvider: React.FC<RoutesProviderProps> = ({ children }) => {
   );
 
   const value: RoutesContextValue = {
-    // Core contract
     routes: accumulatedRoutes.length > 0 ? accumulatedRoutes : neon.routes,
     totalPages: neon.totalPages,
     fetchRoutes,
@@ -140,12 +188,13 @@ export const RoutesProvider: React.FC<RoutesProviderProps> = ({ children }) => {
     nearbyStops: neon.nearbyStops,
     stopsCache: stopsCache.current,
 
-    // Helper states
     currentPage: neon.currentPage,
     totalRoutes: neon.totalRoutes,
     loading: neon.isLoading,
     isLoading: neon.isLoading,
     loadingRoutes: neon.isLoading,
+    isOfflineCached: neon.isOfflineCached,
+    nearbyStatus: neon.nearbyStatus,
     error: neon.error,
     searchResults: neon.searchResults,
     stopSearchResults: neon.stopSearchResults,

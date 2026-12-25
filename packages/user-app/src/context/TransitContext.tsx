@@ -1,12 +1,23 @@
 import React, { createContext, useContext, ReactNode } from 'react';
-import { TransitSnapshot, useTransitStream } from '@yara/shared';
+import {
+  DataSource,
+  TransitSnapshot,
+  useTransitStream,
+} from '@yara/shared';
 
 export interface TransitContextValue {
   data: TransitSnapshot | null;
   isConnected: boolean;
+  isReconnecting: boolean;
+  isDegraded: boolean;
+  isConfigured: boolean;
+  isOfflineCached: boolean;
+  dataSource: DataSource;
+  lastCachedAt: number | null;
   error: string | null;
   isMockFallback: boolean;
   reconnectAttempts: number;
+  reconnect: () => void;
 }
 
 const TransitContext = createContext<TransitContextValue | null>(null);
@@ -16,14 +27,21 @@ interface TransitProviderProps {
 }
 
 export const TransitProvider: React.FC<TransitProviderProps> = ({ children }) => {
-  const { data, isConnected, error, isMockFallback, reconnectAttempts } = useTransitStream();
+  const stream = useTransitStream();
 
   const value: TransitContextValue = {
-    data,
-    isConnected,
-    error,
-    isMockFallback,
-    reconnectAttempts,
+    data: stream.data,
+    isConnected: stream.isConnected,
+    isReconnecting: stream.isReconnecting,
+    isDegraded: stream.isDegraded,
+    isConfigured: stream.isConfigured,
+    isOfflineCached: stream.isOfflineCached,
+    dataSource: stream.dataSource,
+    lastCachedAt: stream.lastCachedAt,
+    error: stream.error,
+    isMockFallback: stream.isMockFallback,
+    reconnectAttempts: stream.reconnectAttempts,
+    reconnect: stream.reconnect,
   };
 
   return <TransitContext.Provider value={value}>{children}</TransitContext.Provider>;

@@ -31,6 +31,7 @@ import {
 import {
   ETABreakdownBar,
   AGENCY_PRESETS,
+  DataSourceBadge,
   type OccupancyBand,
   type EventLogEntry,
 } from '@yara/shared';
@@ -133,7 +134,16 @@ export const KioskScreen: React.FC = () => {
   const { width, height } = useWindowDimensions();
   const isLandscape = width > height || width >= 768;
 
-  const { data, isConnected } = useTransit();
+  const {
+    data,
+    isConnected,
+    isReconnecting,
+    isConfigured,
+    isOfflineCached,
+    dataSource,
+    error,
+    reconnect,
+  } = useTransit();
   const [timeStr, setTimeStr] = useState<string>('');
   const pulseAnim = useRef(new Animated.Value(1)).current;
 
@@ -229,14 +239,44 @@ export const KioskScreen: React.FC = () => {
           </TouchableOpacity>
         </View>
 
-        {/* Loading card */}
+        {/* Loading or unconfigured/error card */}
         <View style={styles.loadingContainer}>
-          <View style={styles.loadingCard}>
-            <ActivityIndicator size="large" color="#F7A501" />
-            <Text style={styles.loadingTitle}>Connecting to Yara Transit Stream...</Text>
-            <Text style={styles.loadingSubtitle}>
-              Waiting for live Kalman sensor fusion & GTFS snapshot telemetry
-            </Text>
+          <View style={styles.loadingCard} accessibilityLiveRegion="polite">
+            {!isConfigured ? (
+              <>
+                <Text style={styles.loadingTitle}>Backend URL Not Configured</Text>
+                <Text style={styles.loadingSubtitle}>
+                  {error ?? 'Set EXPO_PUBLIC_API_URL to your running yara-core deployment to start kiosk telemetry.'}
+                </Text>
+              </>
+            ) : (
+              <>
+                {(isReconnecting || isConnected) && (
+                  <ActivityIndicator size="large" color="#F7A501" />
+                )}
+                <Text style={styles.loadingTitle}>
+                  {isReconnecting
+                    ? 'Connecting to Yara Transit Stream...'
+                    : isConnected
+                    ? 'Connected · Awaiting First Telemetry Snapshot...'
+                    : 'Disconnected from Yara Transit Stream'}
+                </Text>
+                <Text style={styles.loadingSubtitle}>
+                  {error ?? 'Waiting for live Kalman sensor fusion & GTFS snapshot telemetry'}
+                </Text>
+                {error && (
+                  <TouchableOpacity
+                    onPress={reconnect}
+                    style={styles.exitBtn}
+                    activeOpacity={0.8}
+                    accessibilityRole="button"
+                    accessibilityLabel="Retry connection to Yara Transit Stream"
+                  >
+                    <Text style={styles.exitBtnText}>Retry Connection</Text>
+                  </TouchableOpacity>
+                )}
+              </>
+            )}
           </View>
         </View>
 
@@ -315,33 +355,67 @@ export const KioskScreen: React.FC = () => {
               <Text style={styles.clockText}>{timeStr || '12:00:00'}</Text>
             </View>
 
-            {/* Connection Beacon */}
-            <View
-              style={[
-                styles.beaconPill,
-                {
-                  backgroundColor: isConnected ? 'rgba(16, 185, 129, 0.15)' : 'rgba(245, 158, 11, 0.15)',
-                  borderColor: isConnected ? 'rgba(16, 185, 129, 0.35)' : 'rgba(245, 158, 11, 0.35)',
-                },
-              ]}
-            >
-              <Animated.View
-                style={[
-                  styles.beaconDot,
-                  {
-                    backgroundColor: isConnected ? '#10B981' : '#F59E0B',
-                    opacity: pulseAnim,
-                  },
-                ]}
-              />
-              <Text
-                style={[
-                  styles.beaconText,
-                  { color: isConnected ? '#34D399' : '#FCD34D' },
-                ]}
-              >
-                {isConnected ? 'LIVE FEED' : 'SIM FEED'}
-              </Text>
+            {/* Honest Data Provenance Beacon */}
+            <DataSourceBadge
+              dataSource={dataSource}
+              isOfflineCached={isOfflineCached}
+            />
+
+            {/* Persistent polite live region for transport connection status + separate retry button */}
+            <View accessibilityLiveRegion="polite" style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              {(!isConfigured || !isConnected || Boolean(error) || isOfflineCached) && (
+                <>
+                  <View
+                    style={[
+                      styles.beaconPill,
+                      {
+                        backgroundColor: !isConfigured || !isConnected
+                          ? 'rgba(239, 68, 68, 0.16)'
+                          : 'rgba(245, 158, 11, 0.16)',
+                        borderColor: !isConfigured || !isConnected
+                          ? 'rgba(239, 68, 68, 0.45)'
+                          : 'rgba(245, 158, 11, 0.45)',
+                      },
+                    ]}
+                  >
+                    <Animated.View
+                      style={[
+                        styles.beaconDot,
+                        {
+                          backgroundColor: !isConfigured || !isConnected ? '#EF4444' : '#F59E0B',
+                          opacity: isReconnecting ? pulseAnim : 1,
+                        },
+                      ]}
+                    />
+                    <Text
+                      style={[
+                        styles.beaconText,
+                        { color: !isConfigured || !isConnected ? '#FCA5A5' : '#FCD34D' },
+                      ]}
+                    >
+                      {!isConfigured
+                        ? 'UNCONFIGURED'
+                        : !isConnected && isReconnecting
+                        ? 'RECONNECTING'
+                        : !isConnected
+                        ? 'DISCONNECTED'
+                        : 'AWAITING FRESH FRAME'}
+                    </Text>
+                  </View>
+
+                  {isConfigured && (!isConnected || Boolean(error)) && (
+                    <TouchableOpacity
+                      onPress={reconnect}
+                      activeOpacity={0.8}
+                      accessibilityRole="button"
+                      accessibilityLabel="Reconnect to Yara transit stream"
+                      style={styles.exitBtn}
+                    >
+                      <Text style={styles.exitBtnText}>Retry</Text>
+                    </TouchableOpacity>
+                  )}
+                </>
+              )}
             </View>
 
             {/* Exit Button */}

@@ -33,7 +33,7 @@ const AdminStack: React.FC = () => (
 export const AdminNavigator: React.FC = () => (
   <SafeAreaProvider>
     <NavigationContainer>
-      <StatusBar barStyle='light-content' backgroundColor={colors.bg.dark} />
+      <StatusBar barStyle='light-content' />
       <AdminStack />
     </NavigationContainer>
   </SafeAreaProvider>
